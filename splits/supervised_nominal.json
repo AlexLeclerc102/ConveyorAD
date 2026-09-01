@@ -1,0 +1,93 @@
+{
+ "name": "supervised_nominal",
+ "description": "Supervised: normal nominal frames plus labelled defective frames from the train object groups, nominal condition only.",
+ "grouping": "Passages are grouped by physical object. part_id 7 and 8 are the same connector, so they share the group '7+8'.",
+ "train_groups": [
+  "1",
+  "4",
+  "5"
+ ],
+ "test_groups": [
+  "2",
+  "3",
+  "7+8"
+ ],
+ "novel_defect_classes_in_test": [
+  "ink_mark"
+ ],
+ "phases": {
+  "phase_1_masked": "the object mask {frame}_bg.png is given at inference",
+  "phase_2_end_to_end": "no mask is provided"
+ },
+ "val_contains_defects": true,
+ "splits": {
+  "train": [
+   "connector/NOK/nominal/1/exp_20250812_152819",
+   "connector/NOK/nominal/1/exp_20250812_152838",
+   "connector/NOK/nominal/1/exp_20250812_152858",
+   "connector/NOK/nominal/4/exp_20250812_151522",
+   "connector/NOK/nominal/4/exp_20250812_152627",
+   "connector/NOK/nominal/4/exp_20250812_152708",
+   "connector/NOK/nominal/5/exp_20250812_153210",
+   "connector/NOK/nominal/5/exp_20250812_153435",
+   "connector/OK/nominal/-/exp_20250812_151743",
+   "connector/OK/nominal/-/exp_20250812_151817",
+   "connector/OK/nominal/-/exp_20250812_151834",
+   "connector/OK/nominal/-/exp_20250812_151850",
+   "connector/OK/nominal/-/exp_20250812_152044"
+  ],
+  "val": [
+   "connector/NOK/nominal/1/exp_20250812_152917",
+   "connector/NOK/nominal/4/exp_20250812_152744",
+   "connector/OK/nominal/-/exp_20250812_152200",
+   "connector/OK/nominal/-/exp_20250812_152310"
+  ],
+  "test": [
+   "connector/NOK/closed_shutter/2/exp_20250812_154632",
+   "connector/NOK/closed_shutter/2/exp_20250812_154652",
+   "connector/NOK/half_closed_shutter/3/exp_20250812_154735",
+   "connector/NOK/half_closed_shutter/3/exp_20250812_154756",
+   "connector/NOK/inc_speed/8/exp_20250812_155511",
+   "connector/NOK/inc_speed/8/exp_20250812_155542",
+   "connector/NOK/nominal/2/exp_20250812_153602",
+   "connector/NOK/nominal/2/exp_20250812_153620",
+   "connector/NOK/nominal/2/exp_20250812_153636",
+   "connector/NOK/nominal/2/exp_20250812_153653",
+   "connector/NOK/nominal/3/exp_20250812_153807",
+   "connector/NOK/nominal/3/exp_20250812_153916",
+   "connector/NOK/nominal/3/exp_20250812_153945",
+   "connector/NOK/nominal/3/exp_20250812_154000",
+   "connector/NOK/nominal/3/exp_20250812_154016",
+   "connector/NOK/nominal/7/exp_20250812_155025",
+   "connector/NOK/nominal/7/exp_20250812_155209",
+   "connector/NOK/nominal/8/exp_20250812_155244",
+   "connector/NOK/nominal/8/exp_20250812_155326",
+   "connector/NOK/with_background_objects/3/exp_20250812_154044",
+   "connector/OK/closed_shutter/-/exp_20250812_154348",
+   "connector/OK/inc_speed/-/exp_20250812_155644",
+   "connector/OK/nominal/-/exp_20250812_152333",
+   "connector/OK/nominal/-/exp_20250812_152353",
+   "connector/OK/with_background_objects/-/exp_20250812_152527"
+  ]
+ },
+ "counts": {
+  "train": {
+   "passages": 13,
+   "frames": 1357,
+   "ok_passages": 5,
+   "nok_passages": 8
+  },
+  "val": {
+   "passages": 4,
+   "frames": 421,
+   "ok_passages": 2,
+   "nok_passages": 2
+  },
+  "test": {
+   "passages": 25,
+   "frames": 2422,
+   "ok_passages": 5,
+   "nok_passages": 20
+  }
+ }
+}

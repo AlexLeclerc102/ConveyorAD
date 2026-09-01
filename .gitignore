@@ -1,0 +1,16 @@
+TASKS.md
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Data + outputs
+data/
+outputs/
+manifest*.json
+manifest*.parquet
+.streamlit/

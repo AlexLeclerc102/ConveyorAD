@@ -1,0 +1,32 @@
+[project]
+name = "conveyorad"
+version = "0.1.0"
+description = "ConveyorAD: a multi-view video dataset and benchmark for anomaly detection on a conveyor belt"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "CC-BY-4.0" }
+dependencies = [
+    "numpy>=1.24",
+    "pillow>=10.0",
+    "pycocotools>=2.0.7",
+    "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+viz = [
+    "streamlit>=1.36",
+    "pandas>=2.0",
+    "altair>=5.0",
+    "opencv-python-headless>=4.9",
+]
+dev = ["ruff>=0.5", "pytest>=8.0"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/conveyorad"]
+
+[tool.ruff]
+line-length = 100
