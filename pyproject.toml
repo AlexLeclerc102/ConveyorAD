@@ -20,6 +20,13 @@ viz = [
     "opencv-python-headless>=4.9",
 ]
 dev = ["ruff>=0.5", "pytest>=8.0"]
+# Reference methods (Phase 4). Kept out of the core dependencies on purpose: the
+# harness is pure NumPy/Pillow so it installs next to any method's pinned deps.
+methods = [
+    "torch>=2.2",
+    "torchvision>=0.17",
+    "timm>=1.0",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -34,3 +41,7 @@ line-length = 100
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "slow: needs torch; trains a tiny model end to end",
+    "parity: compares against the reference repos under ~/buawei",
+]

@@ -1,0 +1,170 @@
+"""Combining three per-camera models into one passage-level decision.
+
+The per-camera protocol answers "can this camera tell?", and at that unit a passage the
+camera never sees the defect in is a **negative** — that is the ``view`` unit of
+:meth:`conveyorad.splits.Split.views`. The question an inspection line actually asks is
+different: "is this part defective?", where a defect visible to *any* camera makes the
+passage defective. Every NOK test passage is seen by at least one camera, so at that unit
+the ceiling is a genuine 1.000, unlike the 0.975 / 0.950 / 0.975 of a single camera.
+
+Getting there needs one predictor that spans all three cameras. Two ways: train a joint
+model (``--protocol joint``), or keep the three per-camera models and fuse their scores.
+This module is the second — the calibration-free multi-view fusion of README §7.4, which is
+the deployable arrangement anyway, since no camera calibration was ever recorded.
+
+**Scores from independent models are not comparable, but equalising them is not obviously
+right either.** Measured on PatchCore's OK-only validation frames, the three memory banks
+give means of 1.66 / 1.69 / 1.71 — reassuringly close — but standard deviations of
+0.132 / 0.068 / 0.059. A raw ``max`` therefore lets camera_0 speak twice as loudly as
+camera_2, for no reason connected to what either saw.
+
+Correcting that with a z-score turns out to **lower** the fused passage AUROC on this data,
+from 0.930 to 0.890 (``mean`` pooling, ``one_class_nominal``). The reason is that the three
+cameras are not equally informative: camera_2 is at chance on its own, and equalising the
+scales hands it an equal vote. The raw scale happens to down-weight it, because a narrow
+spread contributes little to a pool — luck rather than principle, and not something to rely
+on for another method whose scales may correlate with reliability the other way.
+
+So both are offered and neither is presented as correct. The real conclusion is that
+equal-weight fusion is the wrong prior when cameras differ this much in reliability, and
+that weighting each camera by validation-measured reliability is the thing to build. See
+README section 9. Calibration is fitted on **normal validation frames only**: the one-class
+splits ship an OK-only validation set precisely so an operating point can be set without
+touching a defect.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from typing import Literal
+
+import numpy as np
+
+from conveyorad.evaluate import FramePrediction
+from conveyorad.index import Frame
+
+#: ``zscore`` subtracts the normal mean and divides by the normal spread, so that "how
+#: unusual is this, in units of this camera's own noise" means the same thing on all three.
+#: It is the default because it is the scale-free choice, not because it scores best here. ``percentile`` maps a score to its rank among the
+#: normal validation scores, which is scale-free but saturates once a score is beyond every
+#: normal one — and defects routinely are. ``none`` pools raw scores, and on the measurement
+#: above it wins, so it is a real option and not just a control.
+CalibrationKind = Literal["zscore", "percentile", "none"]
+
+
+def camera_of(frame: Frame) -> str:
+    return frame.image.parent.name
+
+
+@dataclass
+class CameraCalibration:
+    """Per-camera affine (or rank) transform onto a shared scale."""
+
+    kind: CalibrationKind = "zscore"
+    center: dict[str, float] = field(default_factory=dict)
+    scale: dict[str, float] = field(default_factory=dict)
+    normal_scores: dict[str, np.ndarray] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def fit(cls, scores_by_camera: dict[str, Sequence[float]], kind: CalibrationKind = "zscore"):
+        """Fit from **normal** frames only — passing anything else leaks the test set."""
+        calibration = cls(kind=kind)
+        for camera, scores in scores_by_camera.items():
+            values = np.asarray(list(scores), dtype=float)
+            if values.size == 0:
+                raise ValueError(f"no calibration scores for {camera}")
+            calibration.center[camera] = float(values.mean())
+            # A degenerate spread would turn the transform into a division by zero; falling
+            # back to 1.0 leaves that camera on its raw scale, which is the honest default.
+            spread = float(values.std())
+            calibration.scale[camera] = spread if spread > 1e-12 else 1.0
+            calibration.normal_scores[camera] = np.sort(values)
+        return calibration
+
+    def apply(self, camera: str, score: float) -> float:
+        if self.kind == "none":
+            return score
+        if self.kind == "percentile":
+            reference = self.normal_scores[camera]
+            return float(np.searchsorted(reference, score) / max(1, reference.size))
+        return (score - self.center[camera]) / self.scale[camera]
+
+    def as_dict(self) -> dict:
+        return {
+            "kind": self.kind,
+            "center": self.center,
+            "scale": self.scale,
+            "normal_scores": {k: v.tolist() for k, v in self.normal_scores.items()},
+        }
+
+
+@dataclass
+class FusedPredictor:
+    """Routes each frame to its own camera's model and rescales the result.
+
+    Satisfies :class:`conveyorad.evaluate.Predictor`, so a single ``evaluate(split, ...)``
+    call with no ``cameras=`` restriction produces frame, view **and** three-camera passage
+    metrics in one pass — the harness already pools a passage's frames across cameras.
+    """
+
+    predictors: dict[str, object]
+    calibration: CameraCalibration
+
+    def __call__(self, frame: Frame) -> FramePrediction:
+        camera = camera_of(frame)
+        try:
+            predictor = self.predictors[camera]
+        except KeyError:  # pragma: no cover - guarded by the caller
+            raise KeyError(f"no model for {camera}; have {sorted(self.predictors)}") from None
+
+        prediction = predictor(frame)
+        if not isinstance(prediction, FramePrediction):
+            prediction = FramePrediction(score=float(prediction))
+
+        score = self.calibration.apply(camera, prediction.score)
+        amap = prediction.anomaly_map
+        if amap is not None and self.calibration.kind == "zscore":
+            # The same transform has to reach the map. Pixel metrics are accumulated over
+            # every camera at once, so leaving three different map scales in the pool would
+            # distort the pixel AUROC exactly the way raw score pooling distorts the
+            # passage AUROC. Percentile calibration has no affine form, so it is left alone
+            # and its pixel numbers stay per-camera comparisons only.
+            amap = (amap - self.calibration.center[camera]) / self.calibration.scale[camera]
+        return FramePrediction(score=float(score), anomaly_map=amap)
+
+
+def calibrate_from_normal_frames(
+    methods: dict[str, object],
+    frames_by_camera: dict[str, Sequence[Frame]],
+    *,
+    kind: CalibrationKind = "zscore",
+    batch_size: int = 8,
+) -> CameraCalibration:
+    """Score each camera's normal validation frames and fit the transform."""
+    scores: dict[str, list[float]] = {}
+    for camera, frames in frames_by_camera.items():
+        method = methods[camera]
+        collected: list[float] = []
+        for start in range(0, len(frames), batch_size):
+            chunk = list(frames[start : start + batch_size])
+            collected += [p.score for p in method.predict(chunk, with_maps=False)]
+        scores[camera] = collected
+    return CameraCalibration.fit(scores, kind=kind)
+
+
+def build_fused_predictor(
+    methods: dict[str, object],
+    test_frames_by_camera: dict[str, Iterable[Frame]],
+    calibration: CameraCalibration,
+    *,
+    with_maps: bool = True,
+) -> FusedPredictor:
+    """Wrap each camera's model in its own batched predictor, then fuse."""
+    return FusedPredictor(
+        predictors={
+            camera: methods[camera].predictor(list(frames), with_maps=with_maps)
+            for camera, frames in test_frames_by_camera.items()
+        },
+        calibration=calibration,
+    )

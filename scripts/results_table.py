@@ -1,0 +1,165 @@
+"""Collate finished runs into the README's results table.
+
+    uv run python scripts/results_table.py
+    uv run python scripts/results_table.py --split supervised_all --protocol joint
+
+Reads the ``result.json`` files ``run_benchmark.py`` leaves under ``outputs/runs`` and
+prints Markdown. Per-camera rows are reported against the oracle ceilings of README section
+8 rather than against 1.000, because part 7's stripe faces away from one camera for a whole
+NOK test passage and no single-camera method can recover that.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from conveyorad.index import CAMERAS  # noqa: E402
+
+ORACLE_PASSAGE_CEILING = {"camera_0": 0.975, "camera_1": 0.950, "camera_2": 0.975}
+#: All three cameras together see every NOK test passage's defect, so nothing in the data
+#: reduces this one.
+FUSED_PASSAGE_CEILING = 1.000
+HEADLINE = ("frame_auroc", "pixel_auroc", "pro", "passage_auroc")
+PROTOCOLS = ("per-camera", "fused", "joint")
+
+
+def fmt(x) -> str:
+    return "–" if x is None else f"{x:.3f}"
+
+
+def load_runs(root: Path, split: str) -> dict:
+    runs: dict[str, dict[str, dict]] = {}
+    for path in sorted(root.glob(f"*/{split}/*/**/result.json")):
+        method = path.relative_to(root).parts[0]
+        protocol = path.relative_to(root / method / split).parts[0]
+        unit = path.parent.name if protocol == "per-camera" else "joint"
+        runs.setdefault(method, {}).setdefault(protocol, {})[unit] = json.loads(
+            path.read_text()
+        )
+    return runs
+
+
+def headline_table(runs: dict, protocol: str) -> str:
+    """One row per method: the four numbers a results table needs."""
+    lines = [
+        "| Method | frame AUROC | pixel AUROC | PRO | passage AUROC |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for method, protocols in sorted(runs.items()):
+        results = protocols.get(protocol)
+        if not results:
+            continue
+        values = {}
+        for key in HEADLINE:
+            found = [r["headline"][key] for r in results.values() if r["headline"][key] is not None]
+            values[key] = sum(found) / len(found) if found else None
+        label = f"{method} (mean of 3)" if protocol == "per-camera" else method
+        lines.append(
+            f"| {label} | {fmt(values['frame_auroc'])} | {fmt(values['pixel_auroc'])} |"
+            f" {fmt(values['pro'])} | {fmt(values['passage_auroc'])} |"
+        )
+    return "\n".join(lines)
+
+
+def per_camera_table(runs: dict) -> str:
+    lines = [
+        "| Method | camera | frame AUROC | pixel AUROC | PRO | passage AUROC | ceiling |",
+        "|---|---|---:|---:|---:|---:|---:|",
+    ]
+    for method, protocols in sorted(runs.items()):
+        results = protocols.get("per-camera")
+        if not results:
+            continue
+        for camera in CAMERAS:
+            result = results.get(camera)
+            if result is None:
+                continue
+            head = result["headline"]
+            lines.append(
+                f"| {method} | {camera} | {fmt(head['frame_auroc'])} |"
+                f" {fmt(head['pixel_auroc'])} | {fmt(head['pro'])} |"
+                f" {fmt(head['passage_auroc'])} | {ORACLE_PASSAGE_CEILING[camera]:.3f} |"
+            )
+    return "\n".join(lines)
+
+
+def condition_table(runs: dict, protocol: str) -> str:
+    """Frame AUROC per condition — the breakdown the dataset exists to produce."""
+    conditions: list[str] = []
+    for protocols in runs.values():
+        for result in protocols.get(protocol, {}).values():
+            for condition in result["frame_by_condition"]:
+                if condition not in conditions:
+                    conditions.append(condition)
+    conditions.sort()
+    if not conditions:
+        return ""
+
+    lines = [
+        "| Method | " + " | ".join(conditions) + " |",
+        "|---" * (len(conditions) + 1) + "|",
+    ]
+    for method, protocols in sorted(runs.items()):
+        results = protocols.get(protocol)
+        if not results:
+            continue
+        cells = []
+        for condition in conditions:
+            values = [
+                r["frame_by_condition"][condition]["auroc"]
+                for r in results.values()
+                if r["frame_by_condition"].get(condition, {}).get("auroc") is not None
+            ]
+            cells.append(fmt(sum(values) / len(values) if values else None))
+        lines.append(f"| {method} | " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", default="outputs/runs")
+    parser.add_argument("--split", default="one_class_nominal")
+    parser.add_argument(
+        "--protocol",
+        default="all",
+        choices=(*PROTOCOLS, "all"),
+    )
+    args = parser.parse_args()
+
+    runs = load_runs(Path(args.out), args.split)
+    if not runs:
+        print(f"no results under {args.out} for split {args.split!r}")
+        return 1
+
+    protocols = PROTOCOLS if args.protocol == "all" else (args.protocol,)
+    for protocol in protocols:
+        if not any(protocol in p for p in runs.values()):
+            continue
+        print(f"\n### {args.split} — Phase 1, {protocol}\n")
+        print(headline_table(runs, protocol))
+        conditions = condition_table(runs, protocol)
+        if conditions:
+            print("\n**Frame AUROC per condition**\n")
+            print(conditions)
+        if protocol == "per-camera":
+            print("\n**Per camera**, against the oracle ceiling of README §8\n")
+            print(per_camera_table(runs))
+            print(
+                "\nAt the passage unit those ceilings assume a detector that fires only on"
+                "\nvisible defect evidence; a method scoring an unfamiliar *part* as"
+                "\nanomalous can exceed them. The `view` unit is the honest single-camera"
+                "\npassage question — it labels a passage negative for a camera that never"
+                "\nsees the defect."
+            )
+        if protocol == "fused":
+            print(f"\nPassage ceiling with all three cameras: {FUSED_PASSAGE_CEILING:.3f}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

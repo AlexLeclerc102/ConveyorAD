@@ -277,6 +277,11 @@ uv run streamlit run app/dashboard.py
 # Sanity-check the evaluation harness (§8): the oracle must score 1.000 everywhere
 uv run python scripts/evaluate.py --split one_class_nominal --baseline oracle
 
+# Run a reference method (§9)
+uv sync --extra methods
+uv run python scripts/run_benchmark.py --method patchcore --split one_class_nominal
+uv run python scripts/results_table.py --split one_class_nominal
+
 # Tests
 uv run --extra dev pytest
 ```
@@ -573,8 +578,8 @@ meaningless number, and `Split.class_counts(unit=...)` gives the underlying tall
 
 ### 7.4 Reference methods and the video track
 
-To be vendored under `methods/`: **PatchCore**, **Dinomaly**, **SuperSimpleNet**, and
-image-level baselines.
+Four reference methods ship with the benchmark, under `src/conveyorad/methods/`:
+**PatchCore**, **EfficientAD**, **SuperSimpleNet** and **Dinomaly**. See §9.
 
 **No camera calibration was recorded, and the rig is no longer available**, so intrinsics
 and extrinsics cannot be recovered. Multi-view fusion is therefore limited to score- or
@@ -699,11 +704,225 @@ and every condition. Run per camera, it does not:
 
 This is not a harness artefact. Part 7's ink stripe faces away from camera_0 and camera_2
 for one whole NOK test passage each, and away from camera_1 for two, so a *perfect*
-single-camera detector still cannot separate those passages from the normal ones. **These
-are the ceilings a per-camera method is competing against**, and the gap to 1.000 is
-exactly what multi-view fusion has to recover.
+single-camera detector still cannot separate those passages from the normal ones. The gap
+to 1.000 is exactly what multi-view fusion has to recover — and with all three cameras
+every NOK test passage does have visible evidence somewhere, so the fused ceiling is a real
+1.000.
 
-## 9. Citation
+> **These ceilings bound a defect detector, not any method.** They assume a score that
+> depends only on visible defect evidence, which is what the oracle is. A real method can
+> exceed them, and the first one measured here does: PatchCore reaches passage AUROC 1.000
+> on camera_1 against a 0.950 ceiling. The reason is §7's grouping seen from the other
+> side — parts 2, 3, 7 and 8 are *never* in training, so an **unfamiliar object** is
+> anomalous to a one-class model everywhere on its surface, defect or no defect. See
+> "Object novelty versus the defect" in §9 for the measurement, and report the `view` unit
+> alongside the passage unit: it asks the same single-camera question with the label that
+> camera can actually justify, and is not inflated this way.
+
+## 9. Reference methods
+
+Four methods ship with the benchmark, in `src/conveyorad/methods/`. They are **implemented
+in this repository**, not vendored, wrapped, or imported from their authors' repositories —
+so the benchmark has no dependency on four separate research codebases, each with its own
+pinned and mutually incompatible environment.
+
+| Method | Paradigm | Backbone | Trains? |
+|---|---|---|---|
+| PatchCore (CVPR 2022) | memory bank of normal patches, k-NN distance | WideResNet-50-2, frozen | no — one forward pass |
+| EfficientAD (WACV 2024) | student–teacher on PDN features + autoencoder | PDN, distilled from WRN-101-2 | yes |
+| SuperSimpleNet (ICPR 2024) | discriminative, synthetic anomalies in feature space | WideResNet-50-2, frozen | yes |
+| Dinomaly (CVPR 2025) | feature reconstruction through a noisy bottleneck | DINOv2 ViT-B/14 (+registers), frozen | yes |
+
+Reimplementing rather than vendoring is only defensible if it is checked, so
+`tests/test_methods_parity.py` loads the reference modules from the authors' repositories,
+copies the parameters across, and requires the outputs to match tensor for tensor: the PDN
+and autoencoder forwards and every EfficientAD loss term; SuperSimpleNet's Perlin
+generator, focal loss, truncated L1 and mask downsampling; Dinomaly's linear attention,
+noisy bottleneck, decoder block, full `ViTill` forward, and the hard-mining loss **and its
+backward hook**. It needs no dataset and no training, and skips itself when the reference
+repositories are not checked out. PatchCore has no reference implementation to compare
+against, so `tests/test_patchcore.py` checks its greedy coreset and k-NN against
+brute-force definitions instead.
+
+### Running them
+
+```bash
+uv sync --extra methods
+
+uv run python scripts/run_benchmark.py --method patchcore --split one_class_nominal
+uv run python scripts/run_benchmark.py --method dinomaly --protocol joint --device cuda
+uv run python scripts/results_table.py --split one_class_nominal
+```
+
+`--protocol per-camera` (the default) fits one model per camera; `--protocol joint` fits one
+on all three. Checkpoints and per-run `result.json` / `result.md` land under
+`outputs/runs/{method}/{split}/{protocol}/`. Any method config field can be overridden with
+`--set key=value`.
+
+SuperSimpleNet is the only one of the four that can *use* the `supervised_*` splits — its
+segmentation head trains on a mask, so real defect masks simply join the synthetic ones. It
+is opt-in rather than automatic, since the same split can also be run one-class:
+
+```bash
+uv run python scripts/run_benchmark.py --method supersimplenet \
+    --split supervised_all --set supervised=true
+```
+
+### The Phase 1 object crop
+
+Phase 1 hands the model the object mask, and the obvious reading — "mask the anomaly map
+with it" — throws away most of its value. The connector covers only **5.0 % / 2.5 % / 9.8 %**
+of the frame on cameras 0 / 1 / 2, and a defect covers ~0.35 % of the object's own bounding
+box. At a 256 px full-frame resize a median defect would land on **1.5 × 1.5 pixels**, and
+Phase 1 would be unwinnable for reasons that have nothing to do with anomaly detection.
+
+So in Phase 1 the mask defines a **crop**: a fixed square window per camera, sized from
+training frames only as `p95(max(bbox_w, bbox_h)) × 1.25` and centred on the object's
+centroid.
+
+| | camera_0 | camera_1 | camera_2 |
+|---|---:|---:|---:|
+| window side (native px) | 876 | 663 | 1247 |
+| downscale to a 256 px crop | 3.4× | 2.6× | 4.9× |
+| median defect at 256 px | ~9 × 9 px | ~9 × 9 px | ~9 × 9 px |
+
+A *constant* side per camera preserves the object's apparent scale rather than normalising
+it away, keeps the crop square so no method sees a distorted aspect ratio, and degrades
+gracefully on the frames where the part is entering or leaving the field of view (bounding
+boxes as thin as 18 px). Because it is calibrated per camera, the median defect comes out
+at the same ~9 × 9 px on all three views — which is what makes a joint three-camera model
+coherent at all.
+
+Non-object pixels inside the window are deliberately **kept**: a hard silhouette edge is an
+artefact reconstruction methods rebuild badly and that SuperSimpleNet's synthetic anomalies
+fire on. The mask is applied to the **anomaly map** instead, before the image score is
+derived — which matters beyond the pixel metrics, since the harness restricts pixel metrics
+to the object mask anyway but takes the image score as given. PatchCore therefore receives
+the mask at feature resolution and zeroes the patches outside the object *before* its
+maximum is taken; otherwise a distractor sitting on the belt in `with_background_objects`
+can own the maximum. SuperSimpleNet's classification head is a learned function of the whole
+crop, so nothing there can be masked — in Phase 1 the mask narrows its pixel metrics but not
+its image score, unless `--set score_source=seg` is used.
+
+**Phase 2 models are not trained yet.** Cropping means the two phases no longer share an
+input distribution, so a Phase 1 checkpoint cannot be reused for Phase 2;
+`run_benchmark.py --phase 2` says so rather than producing a misleading number.
+
+### First results — PatchCore, `one_class_nominal`, Phase 1
+
+PatchCore is training-free, so it is the first method with real numbers; the other three
+are implemented and tested but await a GPU. Fitting takes 40-70 s per camera on CPU.
+
+| protocol | frame AUROC | pixel AUROC | PRO | passage AUROC | passage ceiling |
+|---|---:|---:|---:|---:|---:|
+| per-camera, camera_0 | 0.798 | 0.905 | 0.638 | 0.920 | 0.975 |
+| per-camera, camera_1 | 0.776 | 0.813 | 0.435 | 1.000 † | 0.950 |
+| per-camera, camera_2 | 0.602 | 0.880 | 0.570 | 0.500 | 0.975 |
+| per-camera, mean | 0.725 | 0.866 | 0.548 | 0.807 | 0.967 |
+| **fused (3 cameras)** | 0.689 | 0.850 | 0.585 | 0.800 (0.890 with `mean` pooling) | **1.000** |
+
+† Above the ceiling, and not by detecting the defect — see the §8 caveat.
+
+Frame AUROC per condition, per-camera mean:
+
+| `closed_shutter` | `half_closed_shutter` | `inc_speed` | `nominal` | `with_background_objects` |
+|---:|---:|---:|---:|---:|
+| 0.797 | 0.503 | 0.956 | 0.695 | 0.821 |
+
+Three things this first row already says about the benchmark:
+
+* **The conditions separate methods, which is the point of the dataset.** `inc_speed`
+  is nearly solved at 0.956 while `half_closed_shutter` sits at chance (0.503). A single
+  mean over the test set would have reported neither.
+* **Naive multi-view fusion does not help yet.** Equal-weight score fusion reaches 0.890 at
+  best, below camera_0 alone (0.920) — `max` pooling across cameras propagates camera_2's
+  false positives, and camera_2 is at chance on its own. Fusion buys robustness against an
+  unlucky camera choice (0.890 vs 0.830 for a random pick) but is dominated by its weakest
+  member. Recovering the gap to 1.000 needs weighted or feature-level fusion, not pooling —
+  which is the Phase 5 contribution of §7.4, now with a measured baseline to beat.
+* **Pooling choice matters most where the method is weakest.** On camera_2 the passage
+  AUROC rises monotonically from `max` 0.500 to `top5` 0.530 to `mean` 0.570, the
+  single-frame-false-positive regime §8 warns about; on camera_0 all three agree at 0.920.
+
+### Object novelty versus the defect
+
+A caveat that applies to every one-class result on this benchmark, not just to PatchCore.
+
+Splits are grouped by physical object (§6.2, §7), so the NOK test passages are parts 2, 3,
+7 and 8 — none of which any split trains on — while the OK passages are the familiar ones.
+A one-class model can therefore separate the test set by recognising an **unseen object**,
+without ever locating a defect, and a headline AUROC cannot tell the two apart.
+
+Measuring this is harder than it looks, because two confounds have to be removed first.
+
+* **Condition.** Part 7 appears only under `nominal`, so comparing it against a
+  mixed-condition OK group measures lighting as much as identity.
+* **Object completeness.** Within a defective passage, the frames where the defect is *not*
+  visible are overwhelmingly the first and last frames, where the part is still entering or
+  already leaving the field of view. Measured on camera_1, for parts 2, 3 and 8 those
+  frames are **100 % border-touching**, at 0.10–0.47 of the object's full area, against
+  26–38 % and 0.81–0.88 for the frames where the defect is visible. Comparing "defect
+  visible" with "defect hidden" inside those passages therefore compares whole objects with
+  half objects, and says nothing about defects.
+
+Part 7 is the one case free of both. Its defect is hidden for a *viewpoint* reason rather
+than a framing one, so its frames are full objects (0.77 of full area, 44 % border-touching)
+statistically indistinguishable from OK test frames (0.78, 42 %). And part 7 and part 8 are
+**the same physical connector** — part 8 is part 7 with two extra ink dots (§6.2) — which
+controls identity exactly. On camera_1, `nominal`, full-object frames:
+
+| comparison | n | mean score | effect | AUROC |
+|---|---:|---:|---:|---:|
+| OK test | 78 | 1.720 | | |
+| part 7, defect never in view | 81 | 1.812 | **identity +0.092** | **0.785** |
+| part 8 = part 7 + 2 ink dots, dots in view | 73 | 1.838 | **defect +0.026** | **0.599** |
+
+**Recognising an unfamiliar part is worth about 3.5× more than seeing the defect on it.**
+An identity AUROC of 0.785 between two groups that both show no defect is most of what the
+0.776 headline frame AUROC on this camera is made of.
+
+Two limits on that number. The defect term is measured on the **ink dots** specifically,
+which are the smallest defect class; a missing screw or a broken terminal slot may well be
+more detectable, and this pair is the only one where object identity can be held fixed. And
+it is one method on one camera — `scripts/diagnose_identity.py` reruns it for any method,
+camera or split.
+
+This is a property of the benchmark, not a bug in the method: grouping by physical object
+is required to stop defect leakage (§6.2), and with six objects there is no way to have
+unseen defects on seen objects. Three ways to read a one-class result honestly:
+
+* report the **`view` unit**, which does not reward recognising a part on which the camera
+  cannot see a defect;
+* quote the **part 7 → part 8 comparison** as the identity-controlled defect signal;
+* prefer the **supervised splits** for claims about defect detection specifically, since
+  their training sets contain defects rather than only nominal parts.
+
+An open question for the dataset: OK passages carry no `part_id`, so it cannot be checked
+from the layout whether the OK *test* passages are the same physical connectors as the OK
+*training* ones. The small held-out gap above (val 1.688 vs test 1.720, against +0.092 for
+part 7) suggests they are similar, which is what makes the OK side familiar.
+
+### Deliberate deviations from the reference implementations
+
+* **EfficientAD's teacher weights are the published ones.** The PDN teachers are distilled
+  from a WideResNet-101-2 over 60 000 ImageNet iterations, which is not reproducible within
+  this project's compute. The architecture here is ours and the published
+  `teacher_small.pth` / `teacher_medium.pth` state dicts load into it one to one — weights,
+  not code, and `tests/test_methods_parity.py` verifies that both implementations produce
+  identical features from them. Put them in `outputs/weights/efficientad/`.
+* **EfficientAD's autoencoder upsample ladder is no longer hardcoded.** The reference fixes
+  it at `[3, 8, 15, 32, 63, 127]`, which silently restricts it to 256 px inputs; here it
+  scales with the input size, and is pinned to the reference list at 256.
+* **SuperSimpleNet's test-set min–max normalisation is dropped.** The reference min-max
+  normalises maps and scores over the whole test set before computing metrics, which uses
+  test-set statistics. Every metric here is rank-based, so this changes no AUROC — but it
+  has no place in a benchmark reference implementation.
+* **Dinomaly's encoder comes from timm** (`vit_base_patch14_reg4_dinov2.lvd142m`) rather
+  than a vendored copy of the DINOv2 package. It is the same Facebook checkpoint the
+  reference downloads by URL; a parity test pins the token layout, because a mismatch there
+  would be silent and would wreck everything downstream.
+
+## 10. Citation
 
 ```bibtex
 @misc{conveyorad2026,
@@ -714,6 +933,6 @@ exactly what multi-view fusion has to recover.
 }
 ```
 
-## 10. License
+## 11. License
 
 TODO — dataset and code licensing to be confirmed before release.

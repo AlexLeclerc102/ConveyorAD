@@ -161,7 +161,7 @@ def tiny_dataset(tmp_path_factory) -> tuple[Path, Path]:
     return root, splits_dir
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def toy_split(tiny_dataset):
     from conveyorad.splits import load_split
 
