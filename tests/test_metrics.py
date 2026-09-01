@@ -1,0 +1,195 @@
+"""Metric primitives, checked against brute-force definitions."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from conveyorad.metrics import (
+    PixelAccumulator,
+    ScoreHistogram,
+    average_precision,
+    connected_components,
+    roc_auc,
+)
+
+
+def brute_auc(scores, labels) -> float:
+    """P(pos > neg) + 0.5 P(pos == neg), computed over every pair."""
+    pos = np.asarray(scores)[np.asarray(labels).astype(bool)]
+    neg = np.asarray(scores)[~np.asarray(labels).astype(bool)]
+    diff = pos[:, None] - neg[None, :]
+    return float(((diff > 0).sum() + 0.5 * (diff == 0).sum()) / (pos.size * neg.size))
+
+
+def brute_ap(scores, labels) -> float:
+    order = np.argsort(-np.asarray(scores), kind="mergesort")
+    y = np.asarray(labels).astype(bool)[order]
+    s = np.asarray(scores)[order]
+    total = 0.0
+    prev_recall = 0.0
+    n_pos = y.sum()
+    for i in range(y.size):
+        if i + 1 < y.size and s[i + 1] == s[i]:
+            continue  # only the end of a tie group is an operating point
+        tp = y[: i + 1].sum()
+        precision = tp / (i + 1)
+        recall = tp / n_pos
+        total += (recall - prev_recall) * precision
+        prev_recall = recall
+    return float(total)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_roc_auc_matches_pairwise_definition(seed):
+    rng = np.random.default_rng(seed)
+    scores = rng.integers(0, 6, size=200).astype(float)  # heavy ties on purpose
+    labels = rng.integers(0, 2, size=200)
+    assert roc_auc(scores, labels) == pytest.approx(brute_auc(scores, labels))
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_average_precision_matches_definition(seed):
+    rng = np.random.default_rng(seed)
+    scores = rng.integers(0, 6, size=120).astype(float)
+    labels = rng.integers(0, 2, size=120)
+    assert average_precision(scores, labels) == pytest.approx(brute_ap(scores, labels))
+
+
+def test_perfect_and_constant_scores():
+    labels = [0, 0, 0, 1, 1, 1]
+    assert roc_auc([0, 1, 2, 3, 4, 5], labels) == 1.0
+    assert roc_auc([5, 4, 3, 2, 1, 0], labels) == 0.0
+    assert roc_auc([1] * 6, labels) == 0.5
+    assert average_precision([1] * 6, labels) == pytest.approx(0.5)
+
+
+def test_single_class_returns_none():
+    assert roc_auc([1.0, 2.0], [0, 0]) is None
+    assert average_precision([1.0, 2.0], [1, 1]) is None
+
+
+def test_histogram_expands_range_without_losing_counts():
+    hist = ScoreHistogram(n_bins=1024)
+    hist.add(np.array([0.0, 1.0]))
+    hist.add(np.array([-50.0, 90.0]))  # forces several doublings
+    assert hist.total == 4
+    assert hist.counts.sum() == 4
+    assert hist.lo <= -50.0 < 90.0 < hist.hi
+
+
+def test_histogram_cdf_tracks_the_empirical_one():
+    rng = np.random.default_rng(0)
+    values = rng.normal(size=200_000)
+    hist = ScoreHistogram(n_bins=1 << 14)
+    for chunk in np.array_split(values, 20):
+        hist.add(chunk)
+    probes = np.linspace(-3, 3, 41)
+    exact = (values[:, None] < probes[None, :]).sum(axis=0)
+    assert np.max(np.abs(hist.count_below(probes) - exact)) / values.size < 1e-3
+
+
+def test_histogram_threshold_at_fpr_inverts_the_survival_function():
+    rng = np.random.default_rng(1)
+    values = rng.uniform(0, 1, size=100_000)
+    hist = ScoreHistogram(n_bins=1 << 14)
+    hist.add(values)
+    targets = np.array([0.01, 0.1, 0.3])
+    thresholds = hist.threshold_at_fpr(targets)
+    realised = (values[:, None] >= thresholds[None, :]).mean(axis=0)
+    assert np.allclose(realised, targets, atol=2e-3)
+
+
+def test_connected_components_separates_and_joins():
+    mask = np.zeros((10, 10), dtype=bool)
+    mask[1:3, 1:3] = True  # square, 4 px
+    mask[6, 6] = True  # diagonal chain, 8-connected -> one region of 2
+    mask[7, 7] = True
+    regions = connected_components(mask)
+    assert sorted(r.size for r in regions) == [2, 4]
+    flat = np.concatenate(regions)
+    assert set(flat.tolist()) == set(np.flatnonzero(mask.ravel()).tolist())
+
+
+def test_connected_components_on_empty_mask():
+    assert connected_components(np.zeros((4, 4), dtype=bool)) == []
+
+
+def test_pixel_accumulator_perfect_prediction():
+    truth = np.zeros((64, 64), dtype=bool)
+    truth[10:20, 10:20] = True
+    truth[40:44, 40:44] = True
+    acc = PixelAccumulator(n_bins=1 << 12)
+    acc.add(truth.astype(np.float32), truth)
+    acc.add(np.zeros((64, 64), np.float32), np.zeros((64, 64), bool))
+    result = acc.compute()
+    assert result.n_regions == 2
+    assert result.auroc == pytest.approx(1.0, abs=1e-3)
+    assert result.ap == pytest.approx(1.0, abs=1e-3)
+    assert result.pro == pytest.approx(1.0, abs=1e-3)
+
+
+def test_pixel_accumulator_random_prediction_is_chance():
+    rng = np.random.default_rng(3)
+    acc = PixelAccumulator(n_bins=1 << 12)
+    for _ in range(8):
+        truth = np.zeros((64, 64), dtype=bool)
+        truth[20:30, 20:30] = True
+        acc.add(rng.random((64, 64), dtype=np.float32), truth)
+    result = acc.compute()
+    assert result.auroc == pytest.approx(0.5, abs=0.02)
+    assert result.pro == pytest.approx(0.15, abs=0.02)  # mean FPR over [0, 0.3]
+
+
+def test_pixel_accumulator_respects_the_valid_mask():
+    """Phase 1 scores only object pixels, so a false alarm off the object is invisible."""
+    truth = np.zeros((32, 32), dtype=bool)
+    truth[4:8, 4:8] = True
+    valid = np.zeros((32, 32), dtype=bool)
+    valid[:16, :16] = True
+    scores = np.zeros((32, 32), dtype=np.float32)
+    scores[truth] = 1.0
+    scores[24:28, 24:28] = 5.0  # a big false positive outside the object
+
+    masked = PixelAccumulator(n_bins=1 << 12)
+    masked.add(scores, truth, valid)
+    assert masked.compute().auroc == pytest.approx(1.0, abs=1e-3)
+
+    unmasked = PixelAccumulator(n_bins=1 << 12)
+    unmasked.add(scores, truth)
+    assert unmasked.compute().auroc < 1.0
+
+
+def test_pixel_accumulator_without_positives():
+    acc = PixelAccumulator(n_bins=1 << 12)
+    acc.add(np.zeros((8, 8), np.float32), np.zeros((8, 8), bool))
+    result = acc.compute()
+    assert result.auroc is None and result.pro is None
+
+
+def test_pixel_accumulator_matches_exact_metrics():
+    """The histogram is an approximation; check it against holding every pixel.
+
+    This is the assumption the whole pixel path rests on — negatives are summarised, not
+    stored — so it is checked against the exact ranked metrics on data small enough to
+    keep, with the frame-to-frame score-scale drift a real method would produce.
+    """
+    rng = np.random.default_rng(7)
+    acc = PixelAccumulator(n_bins=1 << 16)
+    all_scores, all_truth = [], []
+    for i in range(12):
+        truth = np.zeros((96, 96), dtype=bool)
+        truth[20:34, 30 + i : 44 + i] = True
+        scores = rng.normal(loc=i * 0.3, scale=1.0, size=(96, 96)).astype(np.float32)
+        scores[truth] += 1.5  # informative, but far from perfect
+        acc.add(scores, truth)
+        all_scores.append(scores.ravel())
+        all_truth.append(truth.ravel())
+
+    result = acc.compute()
+    scores = np.concatenate(all_scores).astype(np.float64)
+    labels = np.concatenate(all_truth)
+    assert result.n_positive == int(labels.sum())
+    assert result.auroc == pytest.approx(roc_auc(scores, labels), abs=1e-4)
+    assert result.ap == pytest.approx(average_precision(scores, labels), abs=1e-3)
+    assert 0.0 < result.pro < 1.0

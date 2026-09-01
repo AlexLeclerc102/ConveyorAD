@@ -26,4 +26,20 @@ __all__ = [
 from conveyorad.splits import Split, available_splits, frame_label, load_split  # noqa: E402
 
 __all__ += ["Split", "available_splits", "frame_label", "load_split"]
+
+from conveyorad.evaluate import (  # noqa: E402
+    EvalResult,
+    FramePrediction,
+    UnitMetrics,
+    evaluate,
+    evaluate_per_camera,
+)
+
+__all__ += [
+    "EvalResult",
+    "FramePrediction",
+    "UnitMetrics",
+    "evaluate",
+    "evaluate_per_camera",
+]
 __version__ = "0.1.0"

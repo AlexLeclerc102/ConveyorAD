@@ -273,6 +273,12 @@ uv run python scripts/build_manifest.py --root "$CONVEYORAD_ROOT" --out manifest
 
 # Explore it
 uv run streamlit run app/dashboard.py
+
+# Sanity-check the evaluation harness (§8): the oracle must score 1.000 everywhere
+uv run python scripts/evaluate.py --split one_class_nominal --baseline oracle
+
+# Tests
+uv run --extra dev pytest
 ```
 
 Programmatic access:
@@ -588,7 +594,116 @@ The final contribution is multi-frame inference over a passage: **pooling per-im
 scores** across frames and cameras versus **video-native** models consuming the temporal
 and multi-view stack directly, evaluated at the passage unit above.
 
-## 8. Citation
+All of this is scored by the harness in §8, which every method plugs into by returning one
+score (and optionally one anomaly map) per image.
+
+## 8. Evaluation harness
+
+`conveyorad.evaluate.evaluate` scores a split in one pass and produces every number the
+benchmark reports. A method only ever has to score a **single image** — the view and
+passage units are obtained by pooling those scores, so nothing about the harness assumes a
+video model.
+
+```python
+from conveyorad import load_split
+from conveyorad.evaluate import FramePrediction, evaluate
+
+split = load_split("one_class_nominal")
+
+def my_method(frame):
+    image = load(frame.image)                       # your model here
+    return FramePrediction(score=..., anomaly_map=...)  # map optional
+
+result = evaluate(split, my_method, phase=1)
+print(result.to_markdown())
+result.headline    # frame_auroc, pixel_auroc, pro, passage_auroc
+result.to_json()
+```
+
+From the command line, with a built-in baseline:
+
+```bash
+uv run python scripts/evaluate.py --split one_class_nominal --baseline oracle
+uv run python scripts/evaluate.py --split supervised_all --baseline chance --phase 2 --no-maps
+```
+
+### What it reports
+
+| Family | Metrics | Broken down by |
+|---|---|---|
+| frame (image) | AUROC, AP | condition, camera, defect class |
+| pixel | AUROC, AP, PRO | condition |
+| view | AUROC, AP | condition, pooling |
+| passage | AUROC, AP | condition, pooling |
+
+**Per-condition breakdowns are not optional.** Robustness to the nuisance conditions is
+the reason this dataset exists, and 61 % of the test frames are `nominal`, so a single
+mean over them hides exactly what is being measured. Conditions with only one class at a given unit
+are reported under `result.skipped[unit]` rather than given a meaningless AUROC — this is
+`Split.unevaluable_conditions(unit=...)` (§7), applied automatically, so
+`half_closed_shutter` appears at frame level and is skipped at view and passage level.
+
+Defect-class AUROC scores that class's positives against **all** negatives, so
+`ink_mark` — never seen in training under any split (§7) — is directly comparable to the
+seen classes.
+
+### `phase` is a required part of the protocol
+
+* **`phase=1`** passes the object mask as the region of interest: pixel metrics are
+  computed over object pixels only, and the 14 frames whose object mask is empty are
+  dropped, since there is nothing to inspect. The test set is 2 408 frames.
+* **`phase=2`** scores the whole frame, belt and distractors included, and keeps those
+  frames — an empty belt is a legitimate normal image. The test set is 2 422 frames.
+
+Phase 1 and Phase 2 pixel numbers are **not comparable**: Phase 1's negatives are the hard
+ones (normal pixels *of the object*), Phase 2's are dominated by belt background. Always
+report which phase a number comes from.
+
+### Pooling frames into views and passages
+
+`POOLERS` gives `max`, `mean` and `top5` (mean of the five highest); all three are
+computed and reported, and `pooling=` selects which one the headline and the skip lists
+use. **`max` is the default**, because a passage is defective if the defect is visible in
+any frame of any camera, and 546 of the 1 924 NOK test frames show nothing at all (§7) —
+a mean over them dilutes the evidence by construction. `top5` is the robust middle ground
+and is the one to report if isolated single-frame false positives dominate.
+
+### Pixel metrics at this scale
+
+The test set has 1.1e10 pixels, 4.7e8 of them on the object, so no pixel metric can be
+computed by sorting every score. The harness exploits an asymmetry instead: the *positive*
+pixels number only ~1.4e6, because a defect covers around 600 px of a 4.5 Mpx frame. So
+positives are kept exactly and negatives go into a streaming histogram (`ScoreHistogram`,
+2^16 bins) whose range doubles to fit whatever scale a method's maps happen to be on.
+AUROC and AP are then the exact positives against an interpolated negative CDF; PRO
+samples the curve at fixed FPR targets, reading the thresholds that realise them off that
+same histogram. `tests/test_metrics.py` checks the whole path against exact ranked metrics
+on data small enough to hold.
+
+### Baselines, and what a perfect method can actually score
+
+`conveyorad.baselines` provides `chance` (AUROC 0.5), `oracle` (reads the ground truth;
+`noise=` degrades it continuously), and `mean_intensity`, which scores a frame by its
+brightness and therefore responds to the lighting conditions rather than to defects — a
+method that does not beat it on `closed_shutter` is detecting illumination.
+
+The oracle is also how the harness is checked: it must return exactly 1.000 at every unit
+and every condition. Run per camera, it does not:
+
+| Oracle, Phase 1 | frame AUROC | view AUROC | passage AUROC |
+|---|---:|---:|---:|
+| camera_0 only | 1.000 | 1.000 | **0.975** |
+| camera_1 only | 1.000 | 1.000 | **0.950** |
+| camera_2 only | 1.000 | 1.000 | **0.975** |
+| all three | 1.000 | 1.000 | 1.000 |
+
+This is not a harness artefact. Part 7's ink stripe faces away from camera_0 and camera_2
+for one whole NOK test passage each, and away from camera_1 for two, so a *perfect*
+single-camera detector still cannot separate those passages from the normal ones. **These
+are the ceilings a per-camera method is competing against**, and the gap to 1.000 is
+exactly what multi-view fusion has to recover.
+
+## 9. Citation
 
 ```bibtex
 @misc{conveyorad2026,
@@ -599,6 +714,6 @@ and multi-view stack directly, evaluated at the passage unit above.
 }
 ```
 
-## 9. License
+## 10. License
 
 TODO — dataset and code licensing to be confirmed before release.
