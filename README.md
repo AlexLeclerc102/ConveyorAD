@@ -282,6 +282,10 @@ uv sync --extra methods
 uv run python scripts/run_benchmark.py --method patchcore --split one_class_nominal
 uv run python scripts/results_table.py --split one_class_nominal
 
+# Compare runs and look at what they got wrong (§9)
+uv run python scripts/dump_predictions.py --method patchcore --protocol fused
+uv run streamlit run app/results_explorer.py
+
 # Tests
 uv run --extra dev pytest
 ```
@@ -652,6 +656,25 @@ Defect-class AUROC scores that class's positives against **all** negatives, so
 `ink_mark` — never seen in training under any split (§7) — is directly comparable to the
 seen classes.
 
+### Keeping the per-frame predictions
+
+The harness reduces a run to AUROCs and drops the per-frame scores and anomaly maps it
+consumed, which are precisely what a failure analysis needs. `evaluate(..., recorder=...)`
+taps them on the way past — the metrics are computed from the same values either way, and
+the test suite asserts that a recorded run and a plain one produce an identical
+`result.json`. The recorder that ships is
+`conveyorad.predictions.PredictionWriter`; §9 covers what it writes and the tool that
+reads it.
+
+```python
+from conveyorad.evaluate import evaluate
+from conveyorad.predictions import PredictionWriter
+
+writer = PredictionWriter("outputs/runs/mine/predictions")
+result = evaluate(split, my_predictor, phase=1, recorder=writer)
+writer.close(headline=result.headline)
+```
+
 ### `phase` is a required part of the protocol
 
 * **`phase=1`** passes the object mask as the region of interest: pixel metrics are
@@ -843,6 +866,62 @@ Three things this first row already says about the benchmark:
 * **Pooling choice matters most where the method is weakest.** On camera_2 the passage
   AUROC rises monotonically from `max` 0.500 to `top5` 0.530 to `mean` 0.570, the
   single-frame-false-positive regime §8 warns about; on camera_0 all three agree at 0.920.
+
+### Looking at what failed — `app/results_explorer.py`
+
+Every number in the table above is a rank statistic over 2 408 frames, and none of them
+says *which* frames. The two results that most shaped this section — that fusion propagates
+camera_2's false positives, and that the appearance-normal frames of a defective part are
+mostly frames where the object is half out of view — are both statements about identifiable
+frames, and each was quantified only after the frames in question had been looked at.
+
+```bash
+uv run python scripts/dump_predictions.py --method patchcore --protocol fused
+uv run python scripts/dump_predictions.py --method patchcore --protocol per-camera
+uv run streamlit run app/results_explorer.py
+```
+
+`app/dashboard.py` browses the **dataset**; this browses the **predictions**. Five pages:
+
+| Page | Question |
+|---|---|
+| Leaderboard | every `result.json` under `outputs/runs*`, sorted, plus frame → view → passage |
+| Breakdowns | per condition / camera / defect class, and the difference against a reference run |
+| Scores & ROC | where the normal and anomalous score distributions overlap, and by how much |
+| Failure explorer | which frames are wrong at a chosen operating point, and what their heatmaps show |
+| Passage timeline | the per-frame scores behind a pooled passage score, against where the defect is visible |
+
+The leaderboard and breakdowns need nothing but the `result.json` a run already writes. The
+other three need the per-frame dump, which `scripts/dump_predictions.py` produces by
+reloading a run's checkpoints and replaying the test pass with a recorder attached — it
+refits nothing, so the numbers stay the ones already reported.
+
+**Four failure modes, kept apart.** A threshold turns a ranking into decisions, and the
+explorer separates the ways a decision can be wrong, because they call for different fixes:
+
+* **missed defects (FN)** — a visible defect scored below the cut. A sensitivity problem.
+* **false alarms (FP)** — a normal frame scored above it. A robustness problem, and the one
+  that decides whether fusion helps or hurts.
+* **mislocalised hits** — flagged, but the map's hottest pixel is nowhere near the ground
+  truth. The image score is right by accident; on a line this is not a detection.
+* **weak localisation** — flagged and on target, but the map barely separates the defect
+  from the object around it, ranked by the frame's own pixel AUROC.
+
+The last two exist because a pooled pixel AUROC over 1.1e10 pixels cannot show that a
+method nails most frames and misses a few entirely. Each anomalous frame is graded
+individually at dump time, on the stored map: its own pixel AUROC, whether the peak lands
+inside the ground truth, and **how far** the peak is from it in units of the object's own
+width. The distance matters because a defect is a few pixels wide at the stored
+resolution, so "hottest pixel inside the mask" alone counts a near miss as a failure; the
+page's tolerance defaults to 0.1 object widths and is a slider.
+
+**Two honesty notes.** The stored maps are downscaled to a 320 px long side and quantised
+to 8 bits between their own extremes — a float32 map at native resolution is 18 MB, and a
+full run would be 43 GB — so a dump is roughly 15 MB and is *for looking at*; headline
+numbers still come from `result.json`. And the operating point offered by the failure page
+is read off the test set's own normal frames, which is a diagnostic and not a protocol: a
+deployable threshold comes from a percentile of the OK-only **validation** scores, which is
+what that partition exists for (§7).
 
 ### Object novelty versus the defect
 
