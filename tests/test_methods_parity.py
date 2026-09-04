@@ -14,6 +14,7 @@ green on a machine that only has this repo.
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -23,7 +24,7 @@ torch = pytest.importorskip("torch")
 
 pytestmark = pytest.mark.parity
 
-REFERENCE_ROOT = Path("~/buawei").expanduser()
+REFERENCE_ROOT = Path(os.environ.get("CONVEYORAD_REFERENCE_ROOT", "~/buawei")).expanduser()
 TOLERANCE = {"rtol": 1e-5, "atol": 1e-6}
 
 

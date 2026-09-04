@@ -25,7 +25,7 @@ from conveyorad.baselines import frame_key
 from conveyorad.evaluate import FramePrediction
 from conveyorad.index import Frame
 from conveyorad.methods.crop import Crop, calibrate
-from conveyorad.methods.data import Preprocessor, load_object_mask
+from conveyorad.methods.data import Preprocessor
 
 
 @dataclass(frozen=True)
@@ -142,7 +142,7 @@ class Method(ABC):
         needs_mask = self.config.phase == 1 or self.crop is not None
         images, object_masks, native_masks = [], [], []
         for frame in frames:
-            obj = load_object_mask(frame) if needs_mask else None
+            obj = pre.object_mask(frame) if needs_mask else None
             images.append(pre.image(frame, obj))
             native_masks.append(obj)
             if needs_mask:

@@ -21,6 +21,7 @@ anyone who wants to redo it.
 from __future__ import annotations
 
 import itertools
+import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,10 +36,14 @@ from conveyorad.methods import register
 from conveyorad.methods.base import Method, MethodConfig
 from conveyorad.methods.data import normalize
 
+#: Where the reference checkouts live. They are not in the same place on every machine,
+#: so ``CONVEYORAD_REFERENCE_ROOT`` relocates them without touching the code.
+REFERENCE_ROOT = Path(os.environ.get("CONVEYORAD_REFERENCE_ROOT", "~/buawei")).expanduser()
+
 #: Where the published teacher state dicts are looked for, in order.
 TEACHER_SEARCH_PATHS = (
     Path("outputs/weights/efficientad"),
-    Path("~/buawei/EfficientAD/models").expanduser(),
+    REFERENCE_ROOT / "EfficientAD" / "models",
 )
 
 #: The PDN's total downsampling, and the receptive-field crop it costs at each border.
@@ -254,11 +259,10 @@ class EfficientAD(Method):
     # -- training ---------------------------------------------------------------
 
     def _batches(self, frames: Sequence[Frame], pre, batch_size: int):
-        from conveyorad.methods.data import load_object_mask
 
         for start in range(0, len(frames), batch_size):
             chunk = frames[start : start + batch_size]
-            images = np.stack([pre.image(f, load_object_mask(f)) for f in chunk])
+            images = np.stack([pre.image(f, pre.object_mask(f)) for f in chunk])
             yield images
 
     @torch.no_grad()
@@ -444,10 +448,9 @@ def _infinite_batches(frames: Sequence[Frame], pre, cfg: EfficientADConfig, seed
     student-teacher branch sees the clean image, the autoencoder a jittered one, so the
     reconstruction branch cannot lean on exact colours.
     """
-    from conveyorad.methods.data import load_object_mask
 
     rng = np.random.default_rng(seed)
-    cached = [pre.image(f, load_object_mask(f)) for f in frames]
+    cached = [pre.image(f, pre.object_mask(f)) for f in frames]
     while True:
         order = rng.permutation(len(cached))
         for start in range(0, len(order), cfg.train_batch_size):

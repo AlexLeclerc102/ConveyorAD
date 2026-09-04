@@ -309,6 +309,9 @@ class DinomalyConfig(MethodConfig):
 @register
 class Dinomaly(Method):
     name = "dinomaly"
+    #: The encoder is frozen and comes from timm, so it is moved and evaluated like any
+    #: other module but kept out of the checkpoint.
+    frozen_modules = ("encoder",)
     config_class = DinomalyConfig
 
     def __init__(self, config: DinomalyConfig | None = None) -> None:
@@ -318,7 +321,11 @@ class Dinomaly(Method):
         self.blur = GaussianBlur(sigma=cfg.blur_sigma, kernel_size=cfg.blur_kernel)
 
     def modules(self) -> dict:
-        return {"bottleneck": self.model.bottleneck, "decoder": self.model.decoder}
+        return {
+            "encoder": self.model.encoder,
+            "bottleneck": self.model.bottleneck,
+            "decoder": self.model.decoder,
+        }
 
     def trainable(self) -> list[nn.Parameter]:
         return [
