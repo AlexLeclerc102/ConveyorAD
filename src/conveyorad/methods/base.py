@@ -151,9 +151,7 @@ class Method(ABC):
         batch = normalize(np.stack(images)).to(self.device)
         weights = None
         if self.config.phase == 1 and object_masks:
-            weights = (
-                torch.from_numpy(np.stack(object_masks)).float().unsqueeze(1).to(self.device)
-            )
+            weights = torch.from_numpy(np.stack(object_masks)).float().unsqueeze(1).to(self.device)
 
         self.eval()
         with torch.no_grad():
@@ -207,7 +205,7 @@ class Method(ABC):
         """Method-specific tensors and scalars beyond the modules' state dicts."""
         return {}
 
-    def load_state(self, state: dict) -> None:
+    def load_state(self, state: dict) -> None:  # noqa: B027  a no-op default, not abstract
         """Inverse of :meth:`state`, called before the module state dicts are restored."""
 
     def save(self, path: str | Path) -> None:
@@ -290,9 +288,7 @@ class SequentialBatchPredictor:
     ``cameras=`` argument would do it) is scored on its own rather than raising.
     """
 
-    def __init__(
-        self, method: Method, frames: Iterable[Frame], *, with_maps: bool = True
-    ) -> None:
+    def __init__(self, method: Method, frames: Iterable[Frame], *, with_maps: bool = True) -> None:
         self.method = method
         self.order = list(frames)
         self.with_maps = with_maps
@@ -311,6 +307,7 @@ class SequentialBatchPredictor:
 
         batch = self.order[start : start + self.method.config.batch_size]
         self._cache.clear()  # the harness never looks back; keep only the live batch
-        for f, prediction in zip(batch, self.method.predict(batch, with_maps=self.with_maps)):
+        predictions = self.method.predict(batch, with_maps=self.with_maps)
+        for f, prediction in zip(batch, predictions, strict=True):
             self._cache[frame_key(f)] = prediction
         return self._cache[key]

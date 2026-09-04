@@ -30,9 +30,7 @@ def run_tree(toy_split, tmp_path_factory, tiny_dataset):
         writer = PredictionWriter(
             directory / "predictions", map_size=32, dataset_root=root, meta={"method": name}
         )
-        result = evaluate(
-            toy_split, Oracle(noise=noise), phase=1, recorder=writer, progress=False
-        )
+        result = evaluate(toy_split, Oracle(noise=noise), phase=1, recorder=writer, progress=False)
         writer.close()
         (directory / "result.json").write_text(result.to_json())
         (directory / "result.md").write_text(result.to_markdown())
@@ -152,8 +150,13 @@ def test_compose_draws_a_frame_with_its_map(run_tree):
     paths = lib.frame_paths(record, root)
     amap = lib.heatmap_for(run.predictions_dir, record)
     image = lib.compose(
-        paths["image"], amap, truth_path=paths["anomaly"], object_path=paths["object"],
-        crop_to_object=True, peak=record["peak_yx"], width=64,
+        paths["image"],
+        amap,
+        truth_path=paths["anomaly"],
+        object_path=paths["object"],
+        crop_to_object=True,
+        peak=record["peak_yx"],
+        width=64,
     )
     assert image.width <= 64 and image.mode == "RGB"
     # The ground-truth outline is drawn in a green no camera produced.
@@ -243,7 +246,6 @@ def test_no_runs_at_all_is_an_error_not_a_crash(tmp_path, monkeypatch):
 
 def test_run_directory_without_a_result_json_is_still_discovered(run_tree, tmp_path):
     """A dump written before the metrics finished should not vanish from the picker."""
-    runs, root = run_tree
     orphan = tmp_path / "orphan" / "method" / "toy" / "fused" / "predictions"
     orphan.mkdir(parents=True)
     (orphan / "predictions.jsonl").write_text(json.dumps({"id": "x", "score": 1.0}) + "\n")

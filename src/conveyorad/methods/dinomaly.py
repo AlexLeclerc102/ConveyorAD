@@ -74,9 +74,7 @@ class LinearAttention(nn.Module):
     def forward(self, x: torch.Tensor, attn_mask: torch.Tensor | None = None):
         b, n, c = x.shape
         qkv = (
-            self.qkv(x)
-            .reshape(b, n, 3, self.num_heads, c // self.num_heads)
-            .permute(2, 0, 3, 1, 4)
+            self.qkv(x).reshape(b, n, 3, self.num_heads, c // self.num_heads).permute(2, 0, 3, 1, 4)
         )
         q, k, v = qkv[0], qkv[1], qkv[2]
         q = F.elu(q) + 1.0
@@ -90,8 +88,14 @@ class LinearAttention(nn.Module):
 
 
 class Mlp(nn.Module):
-    def __init__(self, in_features, hidden_features=None, out_features=None, act_layer=nn.GELU,
-                 drop: float = 0.0) -> None:
+    def __init__(
+        self,
+        in_features,
+        hidden_features=None,
+        out_features=None,
+        act_layer=nn.GELU,
+        drop: float = 0.0,
+    ) -> None:
         super().__init__()
         out_features = out_features or in_features
         hidden_features = hidden_features or in_features
@@ -113,8 +117,14 @@ class NoisyMlp(nn.Module):
     present.
     """
 
-    def __init__(self, in_features, hidden_features=None, out_features=None,
-                 act_layer=nn.GELU, drop: float = 0.0) -> None:
+    def __init__(
+        self,
+        in_features,
+        hidden_features=None,
+        out_features=None,
+        act_layer=nn.GELU,
+        drop: float = 0.0,
+    ) -> None:
         super().__init__()
         out_features = out_features or in_features
         hidden_features = hidden_features or in_features
@@ -133,9 +143,16 @@ class NoisyMlp(nn.Module):
 class DecoderBlock(nn.Module):
     """A pre-norm transformer block using :class:`LinearAttention`."""
 
-    def __init__(self, dim: int, num_heads: int, mlp_ratio: float = 4.0, qkv_bias: bool = True,
-                 drop: float = 0.0, attn_drop: float = 0.0,
-                 norm_layer=DecoderNorm) -> None:
+    def __init__(
+        self,
+        dim: int,
+        num_heads: int,
+        mlp_ratio: float = 4.0,
+        qkv_bias: bool = True,
+        drop: float = 0.0,
+        attn_drop: float = 0.0,
+        norm_layer=DecoderNorm,
+    ) -> None:
         super().__init__()
         self.norm1 = norm_layer(dim)
         self.attn = LinearAttention(
@@ -177,16 +194,14 @@ def global_cosine_hard_mining(
     """
     cos = nn.CosineSimilarity()
     loss = torch.zeros((), device=decoded[0].device)
-    for a, b in zip(encoded, decoded):
+    for a, b in zip(encoded, decoded, strict=True):
         a = a.detach()  # the encoder is the target, never a gradient path
         with torch.no_grad():
             point_dist = 1 - cos(a, b).unsqueeze(1)
         k = max(1, int(point_dist.numel() * (1 - p)))
         threshold = torch.topk(point_dist.reshape(-1), k=k)[0][-1]
 
-        loss = loss + torch.mean(
-            1 - cos(a.reshape(a.shape[0], -1), b.reshape(b.shape[0], -1))
-        )
+        loss = loss + torch.mean(1 - cos(a.reshape(a.shape[0], -1), b.reshape(b.shape[0], -1)))
         if b.requires_grad:
             b.register_hook(partial(modify_grad, inds=point_dist < threshold, factor=factor))
     return loss / len(encoded)
@@ -268,7 +283,7 @@ class ViTill(nn.Module):
 def anomaly_map(encoded, decoded, out_size: int) -> torch.Tensor:
     """Mean over the fused groups of ``1 - cosine`` between encoder and decoder features."""
     maps = []
-    for a, b in zip(encoded, decoded):
+    for a, b in zip(encoded, decoded, strict=True):
         a_map = 1 - F.cosine_similarity(a, b)
         a_map = F.interpolate(
             a_map.unsqueeze(1), size=out_size, mode="bilinear", align_corners=True
@@ -345,9 +360,7 @@ class Dinomaly(Method):
         self.calibrate_crop(frames)
         self.to_device()
 
-        dataset = frame_dataset(
-            frames, self.preprocessor(), augment=cfg.augment, seed=cfg.seed
-        )
+        dataset = frame_dataset(frames, self.preprocessor(), augment=cfg.augment, seed=cfg.seed)
         loader = DataLoader(
             dataset,
             batch_size=min(cfg.train_batch_size, max(1, len(frames))),
@@ -363,9 +376,7 @@ class Dinomaly(Method):
             amsgrad=True,
             eps=1e-10,
         )
-        schedule = WarmCosineSchedule(
-            optimizer, cfg.lr, cfg.final_lr, cfg.steps, cfg.warmup_steps
-        )
+        schedule = WarmCosineSchedule(optimizer, cfg.lr, cfg.final_lr, cfg.steps, cfg.warmup_steps)
 
         self.model.bottleneck.train()
         self.model.decoder.train()
@@ -381,9 +392,7 @@ class Dinomaly(Method):
                 # The mining ratio ramps up: at step 0 every point counts, so the decoder
                 # first learns the easy bulk, and only then is pushed onto the tail.
                 p = min(cfg.hm_p * step / max(1, cfg.hm_warmup), cfg.hm_p)
-                loss = global_cosine_hard_mining(
-                    encoded, decoded, p=p, factor=cfg.hm_factor
-                )
+                loss = global_cosine_hard_mining(encoded, decoded, p=p, factor=cfg.hm_factor)
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
                 nn.utils.clip_grad_norm_(self.trainable(), max_norm=cfg.grad_clip)
@@ -429,9 +438,7 @@ def build_vitill(cfg: DinomalyConfig) -> ViTill:
             f"fuse_groups index {max(flat)} exceeds {len(cfg.target_layers)} target layers"
         )
     if flat and max(flat) >= cfg.decoder_depth:
-        raise ValueError(
-            f"fuse_groups index {max(flat)} exceeds decoder_depth {cfg.decoder_depth}"
-        )
+        raise ValueError(f"fuse_groups index {max(flat)} exceeds decoder_depth {cfg.decoder_depth}")
     if len(cfg.target_layers) != cfg.decoder_depth:
         raise ValueError(
             f"decoder_depth {cfg.decoder_depth} must match the {len(cfg.target_layers)} "

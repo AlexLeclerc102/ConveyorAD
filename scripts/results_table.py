@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import CAMERAS  # noqa: E402
+from conveyorad.index import CAMERAS
 
 ORACLE_PASSAGE_CEILING = {"camera_0": 0.975, "camera_1": 0.950, "camera_2": 0.975}
 #: All three cameras together see every NOK test passage's defect, so nothing in the data
@@ -38,9 +38,7 @@ def load_runs(root: Path, split: str) -> dict:
         method = path.relative_to(root).parts[0]
         protocol = path.relative_to(root / method / split).parts[0]
         unit = path.parent.name if protocol == "per-camera" else "joint"
-        runs.setdefault(method, {}).setdefault(protocol, {})[unit] = json.loads(
-            path.read_text()
-        )
+        runs.setdefault(method, {}).setdefault(protocol, {})[unit] = json.loads(path.read_text())
     return runs
 
 

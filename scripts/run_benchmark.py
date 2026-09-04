@@ -29,10 +29,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.evaluate import evaluate  # noqa: E402
-from conveyorad.index import CAMERAS  # noqa: E402
-from conveyorad.methods import available_methods, get_method  # noqa: E402
-from conveyorad.splits import available_splits, load_split  # noqa: E402
+from conveyorad.evaluate import evaluate
+from conveyorad.index import CAMERAS
+from conveyorad.methods import available_methods, get_method
+from conveyorad.splits import available_splits, load_split
 
 #: Passage-level AUROC a *perfect* single-camera detector reaches, from README section 8.
 #: Part 7's ink stripe faces away from some camera for a whole NOK test passage, so these
@@ -60,10 +60,7 @@ def parse_overrides(pairs: list[str]) -> dict:
 
 def train_frames(split, partition: str, camera: str | None, phase: int) -> list:
     """Training inputs: Phase 1 needs the object present, since it defines the crop."""
-    return [
-        f
-        for f, _ in split.frames(partition, camera=camera, require_object=(phase == 1))
-    ]
+    return [f for f, _ in split.frames(partition, camera=camera, require_object=(phase == 1))]
 
 
 def fit_or_load(cls, config_kwargs, *, frames, val_frames, path: Path, refit: bool, device: str):

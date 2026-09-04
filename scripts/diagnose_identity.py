@@ -72,10 +72,8 @@ def score_everything(method, split, camera: str, batch_size: int = 8) -> list[di
             frames = [f for f in view.frames if f.has_object()]
             predictions = []
             for start in range(0, len(frames), batch_size):
-                predictions += method.predict(
-                    frames[start : start + batch_size], with_maps=False
-                )
-            for frame, prediction in zip(frames, predictions):
+                predictions += method.predict(frames[start : start + batch_size], with_maps=False)
+            for frame, prediction in zip(frames, predictions, strict=True):
                 touches, area = object_completeness(frame)
                 records.append(
                     {
@@ -117,8 +115,14 @@ def report(records, condition: str) -> None:
     print(f"  {'group':44} {'n':>4} {'mean':>7}")
     for name, rows in (
         ("OK train (in the model's own fit)", [r for r in matched if r["partition"] == "train"]),
-        ("OK val (held out)", [r for r in matched if r["partition"] == "val" and r["label"] == 0]),
-        ("OK test (held out)", [r for r in matched if r["partition"] == "test" and r["label"] == 0]),
+        (
+            "OK val (held out)",
+            [r for r in matched if r["partition"] == "val" and r["label"] == 0],
+        ),
+        (
+            "OK test (held out)",
+            [r for r in matched if r["partition"] == "test" and r["label"] == 0],
+        ),
     ):
         print(f"  {name:44} {len(rows):4d} {mean_score(rows):7.4f}")
 
@@ -169,16 +173,23 @@ def controlled_pair(records, condition: str) -> None:
     print(f"\nIdentity vs defect, {condition}, with the other held fixed")
     print(f"  {'OK test':44} {len(ok):4d} {mean_score(ok):7.4f}")
     print(f"  {'part 7, defect never in view':44} {len(part7):4d} {mean_score(part7):7.4f}")
-    print(f"  {'part 8 = part 7 + 2 ink dots, dots in view':44} {len(part8):4d} {mean_score(part8):7.4f}")
+    label8 = "part 8 = part 7 + 2 ink dots, dots in view"
+    print(f"  {label8:44} {len(part8):4d} {mean_score(part8):7.4f}")
     identity = mean_score(part7) - mean_score(ok)
     defect = mean_score(part8) - mean_score(part7)
-    print(f"\n  IDENTITY  (OK test -> part 7, no defect either side) {identity:+.4f}"
-          f"   AUROC {auroc(ok, part7):.3f}")
-    print(f"  DEFECT    (part 7 -> part 8, same physical object)   {defect:+.4f}"
-          f"   AUROC {auroc(part7, part8):.3f}")
+    print(
+        f"\n  IDENTITY  (OK test -> part 7, no defect either side) {identity:+.4f}"
+        f"   AUROC {auroc(ok, part7):.3f}"
+    )
+    print(
+        f"  DEFECT    (part 7 -> part 8, same physical object)   {defect:+.4f}"
+        f"   AUROC {auroc(part7, part8):.3f}"
+    )
     if defect > 0:
-        print(f"\n  Recognising an unfamiliar part is worth {identity / defect:.1f}x seeing the"
-              " defect on it.")
+        print(
+            f"\n  Recognising an unfamiliar part is worth {identity / defect:.1f}x seeing the"
+            " defect on it."
+        )
     print("  The defect term is measured on the ink dots, the smallest defect class.")
 
 

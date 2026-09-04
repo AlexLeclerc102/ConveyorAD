@@ -46,9 +46,10 @@ from conveyorad.index import Frame
 
 #: ``zscore`` subtracts the normal mean and divides by the normal spread, so that "how
 #: unusual is this, in units of this camera's own noise" means the same thing on all three.
-#: It is the default because it is the scale-free choice, not because it scores best here. ``percentile`` maps a score to its rank among the
-#: normal validation scores, which is scale-free but saturates once a score is beyond every
-#: normal one — and defects routinely are. ``none`` pools raw scores, and on the measurement
+#: It is the default because it is the scale-free choice, not because it scores best here.
+#: ``percentile`` maps a score to its rank among the normal validation scores, which is
+#: scale-free but saturates once a score is beyond every normal one — and defects
+#: routinely are. ``none`` pools raw scores, and on the measurement
 #: above it wins, so it is a real option and not just a control.
 CalibrationKind = Literal["zscore", "percentile", "none"]
 

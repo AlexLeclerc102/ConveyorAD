@@ -177,7 +177,7 @@ class Autoencoder(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.encoder(x)
-        for size, block in zip(self.sizes, self.decoder_blocks):
+        for size, block in zip(self.sizes, self.decoder_blocks, strict=True):
             x = block(F.interpolate(x, size=(size, size), mode="bilinear"))
         x = F.interpolate(x, size=(self.final_size, self.final_size), mode="bilinear")
         return self.head(x)

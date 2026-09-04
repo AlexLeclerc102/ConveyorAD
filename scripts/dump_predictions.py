@@ -216,7 +216,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--method", default=None, help="a fitted reference method")
     parser.add_argument(
-        "--baseline", default=None, choices=("oracle", "chance", "mean_intensity"),
+        "--baseline",
+        default=None,
+        choices=("oracle", "chance", "mean_intensity"),
         help="dump a baseline instead; needs no checkpoint",
     )
     parser.add_argument("--noise", type=float, default=0.0, help="oracle only")
@@ -225,9 +227,7 @@ def main() -> int:
     parser.add_argument("--root", default="~/buawei/conveyorad_data")
     parser.add_argument("--run-dir", default="outputs/runs", help="where the checkpoints are")
     parser.add_argument("--out", default="outputs/runs", help="baselines only: where to write")
-    parser.add_argument(
-        "--protocol", default="fused", choices=("per-camera", "joint", "fused")
-    )
+    parser.add_argument("--protocol", default="fused", choices=("per-camera", "joint", "fused"))
     parser.add_argument("--calibration", default="zscore", choices=("zscore", "percentile", "none"))
     parser.add_argument(
         "--recalibrate", action="store_true", help="refit rather than reuse calibration.json"

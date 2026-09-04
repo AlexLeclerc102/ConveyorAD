@@ -29,9 +29,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import Frame  # noqa: E402
-from conveyorad.methods import available_methods, get_method  # noqa: E402
-from conveyorad.metrics import PixelAccumulator, average_precision, roc_auc  # noqa: E402
+from conveyorad.index import Frame
+from conveyorad.methods import available_methods, get_method
+from conveyorad.metrics import PixelAccumulator, average_precision, roc_auc
 
 REFERENCE_ROOT = Path("~/buawei").expanduser()
 
@@ -98,9 +98,7 @@ def mvtec_frames(root: Path, category: str, partition: str) -> list[tuple[Frame,
     for defect_dir in sorted(p for p in base.iterdir() if p.is_dir()):
         label = 0 if defect_dir.name == "good" else 1
         for image in sorted(defect_dir.glob("*.png")):
-            mask = (
-                root / category / "ground_truth" / defect_dir.name / f"{image.stem}_mask.png"
-            )
+            mask = root / category / "ground_truth" / defect_dir.name / f"{image.stem}_mask.png"
             frames.append(
                 (
                     Frame(
@@ -133,7 +131,7 @@ def run_category(cls, kwargs, root: Path, category: str, *, with_maps: bool) -> 
     for start in range(0, len(test), batch):
         chunk = test[start : start + batch]
         predictions = method.predict([f for f, _ in chunk], with_maps=with_maps)
-        for (frame, label), prediction in zip(chunk, predictions):
+        for (frame, label), prediction in zip(chunk, predictions, strict=True):
             scores.append(prediction.score)
             labels.append(label)
             if with_maps and prediction.anomaly_map is not None:
@@ -209,8 +207,9 @@ def main() -> int:
         print(f"wrote {args.out}")
     # A mismatch is a real failure, so it belongs in the exit code.
     mismatched = [
-        r for r in rows if r["published"] is not None
-        and abs(r["image_auroc"] - r["published"]) > TOLERANCE
+        r
+        for r in rows
+        if r["published"] is not None and abs(r["image_auroc"] - r["published"]) > TOLERANCE
     ]
     return 1 if mismatched else 0
 

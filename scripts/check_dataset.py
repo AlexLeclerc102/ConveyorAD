@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Integrity checks for the ConveyorAD dataset.
 
 Every check corresponds to an entry in README §6 "Known issues". Run it after any
@@ -21,7 +20,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import (  # noqa: E402
+from conveyorad.index import (
     BINARY_ANOMALY_VALUE,
     BINARY_OBJECT_VALUE,
     COCO_CATEGORY_ANOMALY,
@@ -67,7 +66,7 @@ def main() -> int:
     missing_overlay = 0
 
     for passage in passages:
-        for camera_id, view in sorted(passage.views.items()):
+        for _camera_id, view in sorted(passage.views.items()):
             n_frames += len(view.frames)
             if view.has_stale_coordinates():
                 stale_views.append(f"{view.root.relative_to(root)} declares {view.declared_size}")
@@ -122,8 +121,11 @@ def main() -> int:
         # face is invisible from a given camera (part 7's stripe, part 8's stripe). So a
         # view is only suspect when it contributes a type no other view of the part has.
         for i, (view_rel, s) in enumerate(annotated):
-            others = set().union(*(o for j, (_, o) in enumerate(annotated) if j != i)) \
-                if len(annotated) > 1 else set()
+            others = (
+                set().union(*(o for j, (_, o) in enumerate(annotated) if j != i))
+                if len(annotated) > 1
+                else set()
+            )
             unique = s - others
             if unique:
                 problems["inconsistent_type_set_within_part"].append(
@@ -174,8 +176,10 @@ def main() -> int:
         problems["unexpected_image_size"] = bad_sizes
 
     print(f"root: {root}")
-    print(f"passages: {len(passages)}  camera views: {sum(len(p.views) for p in passages)}  "
-          f"frames: {n_frames}")
+    print(
+        f"passages: {len(passages)}  camera views: {sum(len(p.views) for p in passages)}  "
+        f"frames: {n_frames}"
+    )
     print(f"anomaly instances without a type attribute: {untyped_instances}")
     print(f"frames without a visualisation overlay: {missing_overlay}")
     print("\nanomaly types per part_id:")

@@ -202,9 +202,7 @@ class PatchCore(Method):
             # Neighbours of every bank vector, precomputed once: the reweighting needs
             # them at test time and the bank is small enough to do it exhaustively.
             k = min(cfg.reweight_neighbours, self.bank.shape[0])
-            self.bank_neighbours = torch.cdist(self.bank, self.bank).topk(
-                k, largest=False
-            ).indices
+            self.bank_neighbours = torch.cdist(self.bank, self.bank).topk(k, largest=False).indices
 
     # -- inference --------------------------------------------------------------
 
@@ -222,9 +220,7 @@ class PatchCore(Method):
 
         height, width = self.grid  # type: ignore[misc]
         maps = patch_scores.reshape(b, 1, height, width)
-        maps = F.interpolate(
-            maps, size=images.shape[-2:], mode="bilinear", align_corners=False
-        )
+        maps = F.interpolate(maps, size=images.shape[-2:], mode="bilinear", align_corners=False)
         maps = self.blur.to(maps.device)(maps)
 
         scores = None

@@ -123,9 +123,7 @@ def map_diagnostics(
     # same as pointing at the far side of the part. The distance says which it was, in
     # units of the object's own size so that the three cameras' scales are comparable.
     coordinates = np.argwhere(positives)
-    distance = float(
-        np.hypot(coordinates[:, 0] - peak[0], coordinates[:, 1] - peak[1]).min()
-    )
+    distance = float(np.hypot(coordinates[:, 0] - peak[0], coordinates[:, 1] - peak[1]).min())
     out["peak_distance"] = distance
     out["peak_distance_rel"] = distance / float(np.sqrt(inside.sum()))
     return out
@@ -196,9 +194,7 @@ class PredictionWriter:
         native = truth.shape if truth is not None else amap.shape
         small = _downscale(np.asarray(amap, dtype=np.float32), self.map_size)
         shape = small.shape
-        small_truth = (
-            _downscale(truth, self.map_size, mask=True) if truth is not None else None
-        )
+        small_truth = _downscale(truth, self.map_size, mask=True) if truth is not None else None
         small_valid = (
             _downscale(obs.object_mask, self.map_size, mask=True)
             if obs.object_mask is not None
@@ -207,17 +203,23 @@ class PredictionWriter:
         # The three are resized independently, so a rounding difference of one pixel is
         # possible between a map in model space and a mask in native space.
         if small_truth is not None and small_truth.shape != shape:
-            small_truth = np.asarray(
-                Image.fromarray(small_truth.astype(np.float32)).resize(
-                    (shape[1], shape[0]), Image.BOX
+            small_truth = (
+                np.asarray(
+                    Image.fromarray(small_truth.astype(np.float32)).resize(
+                        (shape[1], shape[0]), Image.BOX
+                    )
                 )
-            ) > 0
+                > 0
+            )
         if small_valid is not None and small_valid.shape != shape:
-            small_valid = np.asarray(
-                Image.fromarray(small_valid.astype(np.float32)).resize(
-                    (shape[1], shape[0]), Image.BOX
+            small_valid = (
+                np.asarray(
+                    Image.fromarray(small_valid.astype(np.float32)).resize(
+                        (shape[1], shape[0]), Image.BOX
+                    )
                 )
-            ) > 0
+                > 0
+            )
 
         out: dict = {
             "has_map": True,
@@ -229,9 +231,11 @@ class PredictionWriter:
         if self.store_maps:
             vmin, vmax = float(small.min()), float(small.max())
             span = vmax - vmin
-            quantised = np.zeros(shape, np.uint8) if span <= 0 else np.round(
-                (small - vmin) / span * 255
-            ).astype(np.uint8)
+            quantised = (
+                np.zeros(shape, np.uint8)
+                if span <= 0
+                else np.round((small - vmin) / span * 255).astype(np.uint8)
+            )
             rel = (
                 Path(_MAPS_DIR) / _sanitise(obs.passage.key) / obs.camera / f"{obs.frame.stem}.png"
             )

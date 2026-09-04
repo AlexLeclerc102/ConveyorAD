@@ -17,9 +17,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.baselines import BASELINES  # noqa: E402
-from conveyorad.evaluate import POOLERS, evaluate  # noqa: E402
-from conveyorad.splits import available_splits, load_split  # noqa: E402
+from conveyorad.baselines import BASELINES
+from conveyorad.evaluate import POOLERS, evaluate
+from conveyorad.splits import available_splits, load_split
 
 
 def main() -> int:

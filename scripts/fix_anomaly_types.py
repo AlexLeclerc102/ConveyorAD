@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Relabel the four mislabelled anomaly tracks (README §6 item 4, §6.1).
 
 Each fix rewrites the one-hot type attributes of a whole track inside a single camera
@@ -23,9 +22,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import COCO_CATEGORY_ANOMALY, anomaly_types_of  # noqa: E402
+from conveyorad.index import COCO_CATEGORY_ANOMALY, anomaly_types_of
 
 UNTYPED = None
+
+
+def _shown(counts: dict) -> dict:
+    """A type counter with ``None`` spelled out, ordered for a stable printout."""
+    return {("untyped" if k is None else k): v for k, v in sorted(counts.items(), key=str)}
+
 
 #: view -> (remap, expected instance counts before the fix, why)
 #: ``remap`` maps the current type (or ``UNTYPED``) to the corrected type. Types absent
@@ -44,14 +49,18 @@ FIXES: dict[str, tuple[dict, dict, str]] = {
     "connector/NOK/nominal/4/exp_20250812_151522/camera_0": (
         {3: 2},
         {3: 23, 4: 23},
-        "part 4: the other 17 views of this part all carry {2, 4}; the track sits where "
-        "type 2 sits",
+        (
+            "part 4: the other 17 views of this part all carry {2, 4}; the track sits "
+            "where type 2 sits"
+        ),
     ),
     "connector/NOK/nominal/1/exp_20250812_152819/camera_0": (
         {UNTYPED: 7},
         {UNTYPED: 25, 5: 25},
-        "part 1: untyped track, median polygon area 855 px matches type 7 (~700) not "
-        "type 5 (~8250)",
+        (
+            "part 1: untyped track, median polygon area 855 px matches type 7 (~700) "
+            "not type 5 (~8250)"
+        ),
     ),
     "connector/NOK/closed_shutter/4/exp_20250812_154421/camera_0": (
         {UNTYPED: 2},
@@ -108,8 +117,7 @@ def main() -> int:
             changed += 1
 
         after = Counter(current_type(a) for a in anomalies)
-        shown_before = {("untyped" if k is None else k): v for k, v in sorted(before.items(), key=str)}
-        shown_after = {("untyped" if k is None else k): v for k, v in sorted(after.items(), key=str)}
+        shown_before, shown_after = _shown(before), _shown(after)
         print(f"  {shown_before}  ->  {shown_after}   ({changed} instances)")
         fixed += 1
 

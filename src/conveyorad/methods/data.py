@@ -220,7 +220,8 @@ class FrameDataset:
         import torch
 
         frame = self.frames[i]
-        obj = self.pre.object_mask(frame) if (self.pre.crop is not None or self.with_masks) else None
+        needs_mask = self.pre.crop is not None or self.with_masks
+        obj = self.pre.object_mask(frame) if needs_mask else None
         image = self.pre.image(frame, obj)
 
         item: dict = {"index": i}

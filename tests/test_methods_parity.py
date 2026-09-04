@@ -65,7 +65,7 @@ def copy_conv_parameters(source: torch.nn.Module, target: torch.nn.Module) -> No
     theirs = [m for m in source.modules() if isinstance(m, kinds)]
     ours = [m for m in target.modules() if isinstance(m, kinds)]
     assert len(theirs) == len(ours), f"{len(theirs)} reference layers vs {len(ours)} ours"
-    for a, b in zip(theirs, ours):
+    for a, b in zip(theirs, ours, strict=True):
         assert a.weight.shape == b.weight.shape, f"{a} vs {b}"
         b.weight.data.copy_(a.weight.data)
         if getattr(a, "bias", None) is not None:
@@ -185,9 +185,9 @@ def test_teacher_normalization_matches_the_two_pass_definition():
     batches = [torch.randn(2, 8, 5, 5, generator=generator) for _ in range(3)]
 
     mean = torch.stack([b.mean(dim=(0, 2, 3)) for b in batches]).mean(dim=0)[None, :, None, None]
-    var = torch.stack(
-        [((b - mean) ** 2).mean(dim=(0, 2, 3)) for b in batches]
-    ).mean(dim=0)[None, :, None, None]
+    var = torch.stack([((b - mean) ** 2).mean(dim=(0, 2, 3)) for b in batches]).mean(dim=0)[
+        None, :, None, None
+    ]
     std = torch.sqrt(var)
 
     # The same quantities, computed the way efficientad.py does, on the same batches.
@@ -458,16 +458,16 @@ def test_vitill_forward_matches(dinomaly_uad):
         block.attn.eps = 0.0
 
     ours = ViTill(
-        encoder, bottleneck, decoder,
+        encoder,
+        bottleneck,
+        decoder,
         target_layers=(2, 3, 4, 5),
         fuse_layer_encoder=((0, 1), (2, 3)),
         fuse_layer_decoder=((0, 1), (2, 3)),
         num_prefix_tokens=5,
     ).eval()
 
-    theirs_bottleneck = torch.nn.ModuleList(
-        [_reference_bmlp(768, drop=0.0)]
-    )
+    theirs_bottleneck = torch.nn.ModuleList([_reference_bmlp(768, drop=0.0)])
     theirs = dinomaly_uad.ViTill(
         encoder=encoder,
         bottleneck=theirs_bottleneck,
@@ -477,7 +477,7 @@ def test_vitill_forward_matches(dinomaly_uad):
         fuse_layer_decoder=[[0, 1], [2, 3]],
     ).eval()
     copy_conv_parameters(ours.bottleneck, theirs.bottleneck)
-    for a, b in zip(ours.decoder, theirs.decoder):
+    for a, b in zip(ours.decoder, theirs.decoder, strict=True):
         copy_conv_parameters(a, b)
         b.norm1.weight.data.copy_(a.norm1.weight.data)
         b.norm1.bias.data.copy_(a.norm1.bias.data)
@@ -490,9 +490,9 @@ def test_vitill_forward_matches(dinomaly_uad):
         en_theirs, de_theirs = theirs(x)
 
     assert len(en_ours) == len(en_theirs) == 2
-    for a, b in zip(en_ours, en_theirs):
+    for a, b in zip(en_ours, en_theirs, strict=True):
         torch.testing.assert_close(a, b, **TOLERANCE)
-    for a, b in zip(de_ours, de_theirs):
+    for a, b in zip(de_ours, de_theirs, strict=True):
         torch.testing.assert_close(a, b, **TOLERANCE)
 
 
@@ -507,8 +507,12 @@ def _reference_decoder(depth):
     vit = load_reference("Dinomaly", "models/vision_transformer")
     return torch.nn.ModuleList(
         vit.Block(
-            dim=768, num_heads=12, mlp_ratio=4.0, qkv_bias=True,
-            norm_layer=partial(torch.nn.LayerNorm, eps=1e-8), attn=vit.LinearAttention2,
+            dim=768,
+            num_heads=12,
+            mlp_ratio=4.0,
+            qkv_bias=True,
+            norm_layer=partial(torch.nn.LayerNorm, eps=1e-8),
+            attn=vit.LinearAttention2,
         )
         for _ in range(depth)
     )

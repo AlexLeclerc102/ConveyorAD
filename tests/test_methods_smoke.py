@@ -108,7 +108,7 @@ def test_save_load_round_trip_is_exact(fitted, toy_split, tmp_path):
     after = restored.predict(frames)
 
     assert restored.crop == fitted.crop
-    for a, b in zip(before, after):
+    for a, b in zip(before, after, strict=True):
         assert a.score == pytest.approx(b.score, rel=1e-5)
         np.testing.assert_allclose(a.anomaly_map, b.anomaly_map, rtol=1e-5, atol=1e-6)
 
@@ -123,7 +123,7 @@ def test_the_batch_predictor_matches_direct_prediction(fitted, toy_split):
     frames = [f for f, _ in toy_split.frames("test", require_object=True)][:6]
     direct = fitted.predict(frames)
     predictor = fitted.predictor(frames)
-    for frame, expected in zip(frames, direct):
+    for frame, expected in zip(frames, direct, strict=True):
         assert predictor(frame).score == pytest.approx(expected.score, rel=1e-4)
 
 
@@ -158,7 +158,7 @@ def test_phase_1_scores_nothing_outside_the_object(fitted, toy_split):
     from conveyorad.methods.data import load_object_mask
 
     frames = [f for f, _ in toy_split.frames("test", require_object=True)][:3]
-    for frame, prediction in zip(frames, fitted.predict(frames)):
+    for frame, prediction in zip(frames, fitted.predict(frames), strict=True):
         obj = load_object_mask(frame)
         _, _, side = fitted.crop.window(frame)
         band = int(np.ceil(side / fitted.config.image_size)) + 1

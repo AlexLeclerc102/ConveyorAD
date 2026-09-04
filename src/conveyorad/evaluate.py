@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Literal, Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 
@@ -225,8 +226,10 @@ class EvalResult:
                 "",
                 "| Pixel | n positive | n negative | AUROC | AP | PRO |",
                 "|---|---:|---:|---:|---:|---:|",
-                f"| all | {p.n_positive} | {p.n_negative} | {fmt(p.auroc)} |"
-                f" {fmt(p.ap)} | {fmt(p.pro)} |",
+                (
+                    f"| all | {p.n_positive} | {p.n_negative} | {fmt(p.auroc)} |"
+                    f" {fmt(p.ap)} | {fmt(p.pro)} |"
+                ),
             ]
 
         lines += ["", "**Per condition**", ""]
@@ -393,9 +396,7 @@ def evaluate(
     pixel_by_condition: dict[str, PixelAccumulator] = defaultdict(PixelAccumulator)
 
     view_groups: dict[str, _Group] = {p: _Group() for p in POOLERS}
-    view_by_condition: dict[str, dict[str, _Group]] = {
-        p: defaultdict(_Group) for p in POOLERS
-    }
+    view_by_condition: dict[str, dict[str, _Group]] = {p: defaultdict(_Group) for p in POOLERS}
     passage_scores: dict[str, list[float]] = defaultdict(list)
     passage_meta: dict[str, tuple[int, str]] = {}
 

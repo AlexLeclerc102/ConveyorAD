@@ -17,7 +17,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import (  # noqa: E402
+from conveyorad.index import (
     BINARY_ANOMALY_VALUE,
     BINARY_OBJECT_VALUE,
     COCO_CATEGORY_ANOMALY,
@@ -118,6 +118,10 @@ def tiny_dataset(tmp_path_factory) -> tuple[Path, Path]:
     root = tmp_path_factory.mktemp("conveyorad_data")
     splits_dir = tmp_path_factory.mktemp("splits")
 
+    # One line per passage, because the point of this fixture is the differences
+    # between the rows. At one argument per line it is 80 lines and they stop being
+    # visible, so the formatter is held off over the table.
+    # fmt: off
     train_keys = [
         _passage(root, label="OK", condition="nominal", part_id=None,
                  passage_id="exp_20250101_000001", defect_type=None),
@@ -145,6 +149,7 @@ def tiny_dataset(tmp_path_factory) -> tuple[Path, Path]:
         _passage(root, label="NOK", condition="half_closed_shutter", part_id="3",
                  passage_id="exp_20250101_000008", defect_type=5),
     ]
+    # fmt: on
 
     (splits_dir / "toy.json").write_text(
         json.dumps(

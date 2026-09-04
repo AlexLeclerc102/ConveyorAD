@@ -122,7 +122,7 @@ if not runs:
 
 table = lib.headline_table(runs)
 splits = sorted(table["split"].dropna().unique())
-chosen_split = st.sidebar.selectbox("Split", ["(all)"] + splits)
+chosen_split = st.sidebar.selectbox("Split", ["(all)", *splits])
 if chosen_split != "(all)":
     runs = [r for r in runs if r.split == chosen_split]
     table = lib.headline_table(runs)
@@ -164,7 +164,7 @@ def select_run(label: str, candidates, key: str, default: int = 0):
 
 def metric_row(values: dict, columns: int | None = None) -> None:
     cols = st.columns(columns or len(values))
-    for col, (name, value) in zip(cols, values.items()):
+    for col, (name, value) in zip(cols, values.items(), strict=False):
         col.metric(name, value)
 
 
@@ -197,7 +197,7 @@ def page_leaderboard() -> None:
     view = view.sort_values(metric, ascending=False, na_position="last")
 
     st.dataframe(
-        view.style.format({m: "{:.3f}" for m in (*lib.HEADLINE_METRICS, "frame_ap")}).apply(
+        view.style.format(dict.fromkeys((*lib.HEADLINE_METRICS, "frame_ap"), "{:.3f}")).apply(
             lambda f: lib.heat_style(f, 0.5, 1.0, "blues", subset=list(lib.HEADLINE_METRICS)),
             axis=None,
         ),
@@ -395,9 +395,11 @@ def page_scores() -> None:
     with left:
         st.subheader("ROC")
         curves = pd.concat(roc)
-        diagonal = alt.Chart(pd.DataFrame({"fpr": [0, 1], "tpr": [0, 1]})).mark_line(
-            strokeDash=[4, 4], color="grey"
-        ).encode(x="fpr:Q", y="tpr:Q")
+        diagonal = (
+            alt.Chart(pd.DataFrame({"fpr": [0, 1], "tpr": [0, 1]}))
+            .mark_line(strokeDash=[4, 4], color="grey")
+            .encode(x="fpr:Q", y="tpr:Q")
+        )
         st.altair_chart(
             diagonal
             + alt.Chart(curves)
@@ -538,7 +540,7 @@ def show_frame(record: dict, run_list, shared_scale: bool, options: dict) -> Non
             vmax = float(max(float(np.max(m)) for m in values))
 
     columns = st.columns(len(run_list) or 1)
-    for col, run in zip(columns, run_list):
+    for col, run in zip(columns, run_list, strict=False):
         row = records.get(run.id)
         with col:
             st.markdown(f"**{run.id}**")
@@ -769,7 +771,8 @@ def page_timeline() -> None:
     timeline = pd.concat(rows)
 
     normalise_scores = st.checkbox(
-        "Rank-normalise scores within each run", value=len(chosen) > 1,
+        "Rank-normalise scores within each run",
+        value=len(chosen) > 1,
         help="Different methods live on different scales; ranks put them on one axis.",
     )
     y_field = "rank" if normalise_scores else "score"
@@ -811,9 +814,7 @@ def page_timeline() -> None:
     index = st.select_slider("Frame", options=indices, value=indices[len(indices) // 2])
     record = per_camera[per_camera["frame_index"] == index].iloc[0].to_dict()
     options = viewer_options("timeline")
-    shared = st.checkbox(
-        "One colour scale across the compared runs", value=False, key="tl_shared"
-    )
+    shared = st.checkbox("One colour scale across the compared runs", value=False, key="tl_shared")
     show_frame(record, selected, shared, options)
 
 

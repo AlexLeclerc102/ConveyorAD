@@ -14,16 +14,17 @@ from __future__ import annotations
 
 import json
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Iterator, Literal
+from typing import Literal
 
 from conveyorad.index import (
     COCO_CATEGORY_ANOMALY,
-    CameraView,
     DEFECT_CLASSES,
     PART_GROUPS,
+    CameraView,
     Frame,
     Passage,
     anomaly_types_of,
@@ -260,9 +261,7 @@ def load_split(
 
     root = Path(root).expanduser()
     by_key = {p.key: p for p in _index(str(root))}
-    missing = [
-        k for keys in doc["splits"].values() for k in keys if k not in by_key
-    ]
+    missing = [k for keys in doc["splits"].values() for k in keys if k not in by_key]
     if missing:
         raise KeyError(f"{len(missing)} passages in the split are not under {root}: {missing[:3]}")
 
@@ -277,9 +276,7 @@ def load_split(
 
     # A physical object must never straddle train/val and test.
     def groups(part: str) -> set[str]:
-        return {
-            PART_GROUPS[p.part_id] for p in split.partitions[part] if p.part_id is not None
-        }
+        return {PART_GROUPS[p.part_id] for p in split.partitions[part] if p.part_id is not None}
 
     leaked = (groups("train") | groups("val")) & groups("test")
     if leaked:

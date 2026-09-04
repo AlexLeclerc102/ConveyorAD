@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Rasterise the anomaly polygons into per-pixel *type* masks.
 
 The shipped ``{frame}.png`` masks are binary (0 / 100). This script renders
@@ -24,7 +23,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import (  # noqa: E402
+from conveyorad.index import (
     COCO_CATEGORY_ANOMALY,
     NATIVE_SIZE,
     anomaly_types_of,

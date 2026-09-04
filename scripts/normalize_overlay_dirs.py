@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Rename the misnamed overlay directories to ``mask/``.
 
 Five camera views store their visualisation overlays in ``masks/`` or ``masks_corrected/``
@@ -23,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import index_dataset  # noqa: E402
+from conveyorad.index import index_dataset
 
 ALIASES = ("masks", "masks_corrected")
 CANONICAL = "mask"
@@ -55,8 +54,10 @@ def main() -> int:
                     continue
                 if stems != frame_stems:
                     missing, extra = frame_stems - stems, stems - frame_stems
-                    print(f"SKIP  {rel}/{alias}: contents do not match the frames "
-                          f"({len(missing)} missing, {len(extra)} extra)")
+                    print(
+                        f"SKIP  {rel}/{alias}: contents do not match the frames "
+                        f"({len(missing)} missing, {len(extra)} extra)"
+                    )
                     skipped += 1
                     continue
 

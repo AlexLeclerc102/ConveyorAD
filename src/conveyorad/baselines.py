@@ -16,7 +16,6 @@ import numpy as np
 from conveyorad.evaluate import FramePrediction
 from conveyorad.index import Frame
 
-
 #: Fraction of a frame a defect typically covers (~600 px of 4.5 Mpx), used only to put
 #: :class:`Oracle`'s image score on a [0, 1] scale.
 TYPICAL_DEFECT_AREA_FRACTION = 1.3e-4
@@ -88,7 +87,7 @@ class Oracle:
             )
         amap = None
         if self.with_maps:
-            amap = (truth.astype(np.float32) if truth is not None else None)
+            amap = truth.astype(np.float32) if truth is not None else None
             if amap is None:
                 from conveyorad.index import NATIVE_SIZE
 

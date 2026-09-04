@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Build a frame-level manifest of the ConveyorAD dataset.
 
 Writes a JSON manifest used by the dashboard and by the split definitions.
@@ -21,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import (  # noqa: E402
+from conveyorad.index import (
     COCO_CATEGORY_ANOMALY,
     NATIVE_SIZE,
     anomaly_types_of,

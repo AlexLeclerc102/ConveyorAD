@@ -19,7 +19,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.predictions import (  # noqa: E402
+from conveyorad.predictions import (
     PREDICTIONS_DIRNAME,
     load_frame,
     read_meta,
@@ -295,8 +295,16 @@ def pr_points(
 #: rather than pulled from matplotlib, which the viz extra deliberately does not depend on.
 _INFERNO = np.array(
     [
-        (0, 0, 4), (22, 11, 57), (66, 10, 104), (106, 23, 110), (147, 38, 103),
-        (188, 55, 84), (221, 81, 58), (243, 120, 25), (252, 165, 10), (246, 215, 70),
+        (0, 0, 4),
+        (22, 11, 57),
+        (66, 10, 104),
+        (106, 23, 110),
+        (147, 38, 103),
+        (188, 55, 84),
+        (221, 81, 58),
+        (243, 120, 25),
+        (252, 165, 10),
+        (246, 215, 70),
         (252, 255, 164),
     ],
     dtype=np.float32,
@@ -304,8 +312,16 @@ _INFERNO = np.array(
 
 _TURBO = np.array(
     [
-        (48, 18, 59), (61, 89, 168), (39, 150, 235), (25, 205, 195), (99, 235, 122),
-        (183, 246, 62), (240, 218, 56), (254, 155, 45), (232, 84, 20), (177, 25, 4),
+        (48, 18, 59),
+        (61, 89, 168),
+        (39, 150, 235),
+        (25, 205, 195),
+        (99, 235, 122),
+        (183, 246, 62),
+        (240, 218, 56),
+        (254, 155, 45),
+        (232, 84, 20),
+        (177, 25, 4),
         (122, 4, 3),
     ],
     dtype=np.float32,
