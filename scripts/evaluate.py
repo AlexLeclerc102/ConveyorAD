@@ -40,7 +40,7 @@ def main() -> int:
     parser.add_argument("--cameras", nargs="*", default=None, help="restrict to these cameras")
     parser.add_argument("--pooling", default="max", choices=sorted(POOLERS))
     parser.add_argument(
-        "--exclude-ambiguous",
+        "--exclude-unseen-defects",
         action="store_true",
         help="frame/pixel sensitivity check: drop the appearance-normal frames of NOK passages",
     )
@@ -64,7 +64,7 @@ def main() -> int:
         partition=args.partition,
         cameras=args.cameras,
         pooling=args.pooling,
-        exclude_ambiguous=args.exclude_ambiguous,
+        exclude_unseen_defects=args.exclude_unseen_defects,
     )
     print()
     print(result.to_markdown())

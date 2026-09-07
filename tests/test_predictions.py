@@ -88,8 +88,8 @@ def test_image_paths_are_relative_to_the_dataset_root(toy_split, tiny_dataset, t
         assert record["has_map"] is False
 
 
-def test_ambiguous_frames_are_recorded_but_flagged(toy_split, tmp_path):
-    """They leave the metrics under ``exclude_ambiguous``; the dump keeps them anyway.
+def test_unseen_defect_frames_are_recorded_but_flagged(toy_split, tmp_path):
+    """They leave the metrics under ``exclude_unseen_defects``; the dump keeps them anyway.
 
     A failure analysis has to be able to look at exactly the frames the sensitivity check
     removed — that is what makes it a check rather than an assertion.
@@ -97,12 +97,12 @@ def test_ambiguous_frames_are_recorded_but_flagged(toy_split, tmp_path):
     out = tmp_path / "p"
     writer = PredictionWriter(out, map_size=32, store_maps=False)
     result = evaluate(
-        toy_split, Oracle(), phase=1, recorder=writer, exclude_ambiguous=True, progress=False
+        toy_split, Oracle(), phase=1, recorder=writer, exclude_unseen_defects=True, progress=False
     )
     writer.close()
     records = list(read_records(out))
-    flagged = [r for r in records if r["ambiguous"]]
-    assert flagged, "the toy split has a blind camera, so ambiguous frames must exist"
+    flagged = [r for r in records if r["unseen_defect"]]
+    assert flagged, "the toy split has a blind camera, so unseen-defect frames must exist"
     assert all(r["y"] == 0 and r["passage_y"] == 1 for r in flagged)
     counted = result.frame["all"].n_normal + result.frame["all"].n_anomalous
     assert len(records) - len(flagged) == counted

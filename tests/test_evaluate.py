@@ -178,7 +178,7 @@ def test_rejects_bad_arguments(toy_split):
         evaluate(toy_split, Chance(), cameras=["camera_9"], progress=False)
 
 
-def test_exclude_ambiguous_only_touches_the_frame_and_pixel_units(toy_split):
+def test_exclude_unseen_defects_only_touches_the_frame_and_pixel_units(toy_split):
     """The §7 sensitivity check: drop appearance-normal frames of defective passages.
 
     They still belong to their passage, so pooling is left alone — only the frame and
@@ -186,7 +186,7 @@ def test_exclude_ambiguous_only_touches_the_frame_and_pixel_units(toy_split):
     """
     kept = evaluate(toy_split, Oracle(with_maps=False), phase=1, progress=False)
     dropped = evaluate(
-        toy_split, Oracle(with_maps=False), phase=1, exclude_ambiguous=True, progress=False
+        toy_split, Oracle(with_maps=False), phase=1, exclude_unseen_defects=True, progress=False
     )
     assert dropped.frame["all"].n_normal < kept.frame["all"].n_normal
     assert dropped.frame["all"].n_anomalous == kept.frame["all"].n_anomalous
@@ -194,4 +194,4 @@ def test_exclude_ambiguous_only_touches_the_frame_and_pixel_units(toy_split):
     for pooling in ("max", "mean"):
         assert dropped.passage[pooling]["all"].as_dict() == kept.passage[pooling]["all"].as_dict()
         assert dropped.view[pooling]["all"].as_dict() == kept.view[pooling]["all"].as_dict()
-    assert dropped.as_dict()["exclude_ambiguous"] is True
+    assert dropped.as_dict()["exclude_unseen_defects"] is True

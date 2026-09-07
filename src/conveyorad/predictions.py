@@ -173,7 +173,7 @@ class PredictionWriter:
             "stem": frame.stem,
             "frame_index": frame.frame_index,
             "y": int(obs.label),
-            "ambiguous": bool(obs.ambiguous),
+            "unseen_defect": bool(obs.unseen_defect),
             "score": float(obs.prediction.score),
             "defect_classes": sorted(obs.defect_classes),
             "image": self._relative(frame.image),
@@ -421,7 +421,7 @@ def dump_from_frames(
                 object_mask=None,
                 truth=None,
                 defect_classes=(),
-                ambiguous=False,
+                unseen_defect=False,
             )
         )
     return writer.close()

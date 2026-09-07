@@ -99,7 +99,7 @@ class FrameObservation:
     object_mask: np.ndarray | None = None
     truth: np.ndarray | None = None
     defect_classes: tuple[str, ...] = ()
-    ambiguous: bool = False
+    unseen_defect: bool = False
 
 
 class Recorder(Protocol):
@@ -155,7 +155,7 @@ class EvalResult:
     passage: dict[str, dict[str, UnitMetrics]] = field(default_factory=dict)
     skipped: dict[str, list[str]] = field(default_factory=dict)
     pooling: str = DEFAULT_POOLING
-    exclude_ambiguous: bool = False
+    exclude_unseen_defects: bool = False
 
     # -- convenience ------------------------------------------------------------
 
@@ -180,7 +180,7 @@ class EvalResult:
             "phase": self.phase,
             "n_frames": self.n_frames,
             "pooling": self.pooling,
-            "exclude_ambiguous": self.exclude_ambiguous,
+            "exclude_unseen_defects": self.exclude_unseen_defects,
             "headline": self.headline,
             "frame": units(self.frame),
             "frame_by_condition": units(self.frame_by_condition),
@@ -206,7 +206,7 @@ class EvalResult:
             f"{self.n_frames} frames scored"
             + ("" if self.has_maps else ", **image level only** (no anomaly maps)")
             + f"; pooling `{self.pooling}`"
-            + (", ambiguous frames excluded" if self.exclude_ambiguous else "")
+            + (", unseen-defect frames excluded" if self.exclude_unseen_defects else "")
             + ".",
             "",
             "| Unit | n normal | n anomalous | AUROC | AP |",
@@ -358,7 +358,7 @@ def evaluate(
     partition: Partition = "test",
     cameras: Iterable[str] | None = None,
     pooling: str = DEFAULT_POOLING,
-    exclude_ambiguous: bool = False,
+    exclude_unseen_defects: bool = False,
     per_defect_class: bool = True,
     recorder: Recorder | None = None,
     progress: bool = True,
@@ -370,15 +370,16 @@ def evaluate(
     them. ``cameras`` restricts evaluation to a subset — pass one camera when following
     the default per-camera protocol, then combine the three results.
 
-    ``exclude_ambiguous`` drops the appearance-normal frames of defective passages from the
-    **frame and pixel** metrics — the sensitivity check of §7, confirming a result does not
-    hinge on counting them as negatives. They are still pooled into the view and passage
-    scores, because at those units they are part of the passage whatever they show.
+    ``exclude_unseen_defects`` drops, from the **frame and pixel** metrics, the frames of
+    defective passages whose defect isn't visible in that frame — a sensitivity check
+    (§7) confirming a result does not hinge on counting them as negatives. They are still
+    pooled into the view and passage scores, because at those units they are part of the
+    passage whatever they show.
 
     ``recorder`` is called once per scored frame with a :class:`FrameObservation`, including
-    the ambiguous frames an ``exclude_ambiguous`` run leaves out of the metrics (flagged as
-    such). Pass a :class:`conveyorad.predictions.PredictionWriter` to keep the per-frame
-    scores and maps for a failure analysis; the metrics themselves are unaffected.
+    the unseen-defect frames an ``exclude_unseen_defects`` run leaves out of the metrics
+    (flagged as such). Pass a :class:`conveyorad.predictions.PredictionWriter` to keep the
+    per-frame scores and maps for a failure analysis; the metrics themselves are unaffected.
     """
     if pooling not in POOLERS:
         raise ValueError(f"pooling must be one of {sorted(POOLERS)}, got {pooling!r}")
@@ -435,7 +436,7 @@ def evaluate(
             view_frame_scores.append(score)
             passage_scores[passage.key].append(score)
 
-            ambiguous = exclude_ambiguous and passage.label == "NOK" and label == 0
+            unseen_defect = exclude_unseen_defects and passage.label == "NOK" and label == 0
             classes = (
                 frame_defect_classes(frame, annotations)
                 if annotations is not None and label
@@ -443,7 +444,7 @@ def evaluate(
             )
 
             truth = None
-            if prediction.anomaly_map is not None and not ambiguous:
+            if prediction.anomaly_map is not None and not unseen_defect:
                 has_maps = True
                 if frame.anomaly_mask is not None:
                     truth = _load_mask(frame.anomaly_mask)
@@ -464,11 +465,11 @@ def evaluate(
                         object_mask=object_mask,
                         truth=truth,
                         defect_classes=tuple(sorted(classes)),
-                        ambiguous=ambiguous,
+                        unseen_defect=unseen_defect,
                     )
                 )
 
-            if ambiguous:
+            if unseen_defect:
                 continue
 
             frames_all.add(score, label)
@@ -517,7 +518,7 @@ def evaluate(
         n_frames=n_frames,
         has_maps=has_maps,
         pooling=pooling,
-        exclude_ambiguous=exclude_ambiguous,
+        exclude_unseen_defects=exclude_unseen_defects,
         frame={"all": frames_all.compute()},
         frame_by_condition=evaluable(by_condition),
         frame_by_camera=evaluable(by_camera),

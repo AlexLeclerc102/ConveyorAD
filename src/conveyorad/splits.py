@@ -81,19 +81,20 @@ class Split:
         partition: Partition,
         *,
         camera: str | None = None,
-        exclude_ambiguous: bool = False,
+        exclude_unseen_defects: bool = False,
         require_object: bool = False,
     ) -> Iterator[tuple[Frame, int]]:
         """Yield ``(frame, label)`` for **image-level** classification.
 
         The question is "does this image contain a visible defect?", so the label is 1 iff
         the frame's ground-truth mask is non-empty. A frame from a defective part whose
-        defect faces away from the camera is therefore **normal** — it is a hard negative,
-        not a positive, and labelling it otherwise would ask a detector to fire on an
+        defect faces away from the camera is therefore **normal** — it genuinely shows
+        nothing wrong, and labelling it otherwise would ask a detector to fire on an
         image with nothing to see.
 
-        ``exclude_ambiguous`` drops those frames entirely instead. They are sound
-        negatives, so this is a sensitivity check, not the default protocol.
+        ``exclude_unseen_defects`` drops those frames entirely instead. This is a
+        sensitivity check, not the default protocol — the default folds them in as
+        ordinary negatives, which is what they visually are.
 
         ``require_object`` drops the 14 frames in which the part has not yet entered, or
         has already left, the camera's field of view. **Phase 1 must set this** — those
@@ -108,7 +109,7 @@ class Split:
                     continue
                 for frame in view.frames:
                     label = frame_label(frame)
-                    if exclude_ambiguous and passage.label == "NOK" and label == 0:
+                    if exclude_unseen_defects and passage.label == "NOK" and label == 0:
                         continue
                     if require_object and not frame.has_object():
                         continue

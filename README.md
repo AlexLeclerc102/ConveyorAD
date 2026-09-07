@@ -516,14 +516,16 @@ Test-set sizes for each:
 | Unit | Normal | Defective |
 |---|---:|---:|
 | frame | 1 044 | 1 378 |
-| frame, `exclude_ambiguous=True` | 498 | 1 378 |
+| frame, `exclude_unseen_defects=True` | 498 | 1 378 |
 | view | 19 | 56 |
 | passage | 5 | 20 |
 
-The 546 ambiguous frames are **hard negatives** at frame level — same part, same scene,
-defect merely out of view — and including them takes the negative pool from 498 to 1 044,
-which is both more balanced and more demanding. `frames(exclude_ambiguous=True)` drops
-them as a sensitivity check, to confirm a result is not an artefact of that decision.
+The 546 excluded frames are **ordinary negatives** from defective passages — same part,
+same scene, defect merely out of view, so there is genuinely nothing to see. Including
+them takes the negative pool from 498 to 1 044, which is both more balanced and more
+demanding. `frames(exclude_unseen_defects=True)` drops them as a sensitivity check, to
+confirm a result is not an artefact of that decision — the default protocol keeps them,
+since visually they are indistinguishable from any other normal frame.
 
 The 19 normal views are the 5 OK passages (15 views) plus part 7's 4 views where the pen
 stripe faces away from the camera throughout (§6.2).
