@@ -104,7 +104,7 @@ def test_paste_back_lands_on_the_right_native_pixel(train_frames):
     assert full.shape == (24, 32)
     peak = np.unravel_index(int(np.argmax(full)), full.shape)
     assert peak == (top + 7, left + 11)
-    assert full[: top, :].sum() == 0  # nothing leaks outside the window
+    assert full[:top, :].sum() == 0  # nothing leaks outside the window
 
 
 def test_the_defect_lies_inside_the_window(toy_split):

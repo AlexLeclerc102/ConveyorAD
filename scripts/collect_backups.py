@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Move repair-script backups out of the dataset tree.
 
 The repair scripts leave a ``*.bak`` beside each file they edit. They are the recovery

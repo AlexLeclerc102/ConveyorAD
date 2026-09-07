@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Fix the wrong ``width``/``height`` metadata in ``annotations.json``.
 
 60 of the 138 camera views declare a stale square crop size (719² / 566² / 1035²)
@@ -26,7 +25,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import COCO_CATEGORY_OBJECT, NATIVE_SIZE, index_dataset  # noqa: E402
+from conveyorad.index import COCO_CATEGORY_OBJECT, NATIVE_SIZE, index_dataset
 
 
 def rasterize(segmentation: list[list[float]], size: tuple[int, int]) -> np.ndarray:

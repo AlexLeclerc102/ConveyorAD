@@ -1,0 +1,828 @@
+"""ConveyorAD results explorer — the benchmark dashboard and the failure microscope.
+
+    uv run streamlit run app/results_explorer.py
+
+Two questions, one app. *How do the methods compare?* is answered from the ``result.json``
+files any run writes, so every run shows up here for free. *Where does a method fail?*
+needs the per-frame scores and anomaly maps a metric throws away, which
+``scripts/dump_predictions.py`` writes into ``{run}/predictions/``; the pages that need
+one say so when it is missing.
+
+``app/dashboard.py`` browses the **dataset**. This browses the **predictions**, and the
+two are deliberately separate: one is about ground truth, the other about what a model did
+with it.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import altair as alt
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+APP_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(APP_DIR))
+sys.path.insert(0, str(APP_DIR.parent / "src"))
+
+import explorer_lib as lib  # noqa: E402
+
+from conveyorad.predictions import (  # noqa: E402
+    best_f1_threshold,
+    confusion,
+    threshold_at_fpr,
+)
+
+#: Overridable so a session can be pointed elsewhere without editing the sidebar every
+#: time — ``CONVEYORAD_ROOT`` is the same variable ``app/dashboard.py`` reads.
+DEFAULT_ROOT = os.environ.get("CONVEYORAD_ROOT", "~/buawei/conveyorad_data")
+DEFAULT_RUN_ROOTS = tuple(
+    part.strip()
+    for part in os.environ.get("CONVEYORAD_RUNS", ",".join(lib.DEFAULT_RUN_ROOTS)).split(",")
+    if part.strip()
+)
+
+st.set_page_config(page_title="ConveyorAD results", layout="wide")
+
+# Failure modes, as questions rather than as filters. Each is a way a run can be wrong that
+# calls for a different fix, which is the point of separating them: a missed defect is a
+# sensitivity problem, a false alarm is a robustness problem, and a hit whose heatmap
+# points at the wrong place is neither — the score is right by accident.
+FAILURE_MODES = {
+    "missed defects (FN)": "worst first: visible defect, scored below the threshold",
+    "false alarms (FP)": "worst first: normal frame, scored above the threshold",
+    "mislocalised hits": "flagged, but the map's peak is nowhere near the ground truth",
+    "weak localisation": "flagged and on target, but the map barely separates the defect",
+    "all frames": "no filter",
+}
+
+
+# ------------------------------------------------------------------------- caching
+
+
+@st.cache_data(show_spinner=False, ttl=30)
+def _runs(roots: tuple[str, ...], _stamp: float):
+    # The mtime of a root does not change when a result deep inside it is rewritten, so
+    # discovery also expires on a timer: a run finishing while the app is open shows up.
+    return lib.discover_runs(roots)
+
+
+@st.cache_data(show_spinner="Loading predictions…")
+def _predictions(directory: str, _stamp: float) -> pd.DataFrame:
+    return lib.predictions_frame(directory)
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def _heatmap(directory: str, record_json: str):
+    import json
+
+    return lib.heatmap_for(directory, json.loads(record_json))
+
+
+def _stamp_of(paths) -> float:
+    """A cache key that changes when a run is re-written, without hashing the files."""
+    latest = 0.0
+    for path in paths:
+        path = Path(path)
+        if path.exists():
+            latest = max(latest, path.stat().st_mtime)
+    return latest
+
+
+def load_runs(roots: tuple[str, ...]):
+    return _runs(roots, _stamp_of(roots))
+
+
+def load_predictions(run: lib.Run) -> pd.DataFrame:
+    directory = run.predictions_dir
+    return _predictions(str(directory), _stamp_of([directory / "predictions.jsonl"]))
+
+
+# ------------------------------------------------------------------------- sidebar
+
+st.sidebar.title("ConveyorAD results")
+roots_raw = st.sidebar.text_area(
+    "Run directories",
+    "\n".join(DEFAULT_RUN_ROOTS),
+    help="One per line. Anything holding {method}/{split}/{protocol}/result.json.",
+)
+roots = tuple(line.strip() for line in roots_raw.splitlines() if line.strip())
+dataset_root = st.sidebar.text_input("Dataset root", DEFAULT_ROOT)
+
+runs = load_runs(roots)
+if not runs:
+    st.error(
+        "No runs found. Fit one with `scripts/run_benchmark.py`, or point the sidebar at "
+        "a directory that holds `result.json` files."
+    )
+    st.stop()
+
+table = lib.headline_table(runs)
+splits = sorted(table["split"].dropna().unique())
+chosen_split = st.sidebar.selectbox("Split", ["(all)", *splits])
+if chosen_split != "(all)":
+    runs = [r for r in runs if r.split == chosen_split]
+    table = lib.headline_table(runs)
+
+page = st.sidebar.radio(
+    "Page",
+    [
+        "Leaderboard",
+        "Breakdowns",
+        "Scores & ROC",
+        "Failure explorer",
+        "Passage timeline",
+    ],
+)
+st.sidebar.caption(
+    f"{len(runs)} runs · {sum(r.has_predictions for r in runs)} with a prediction dump"
+)
+
+by_id = {r.id: r for r in runs}
+with_predictions = [r for r in runs if r.has_predictions]
+
+
+def needs_dump() -> None:
+    st.warning(
+        "No run in this selection has a prediction dump. Write one with:\n\n"
+        "```\nuv run python scripts/dump_predictions.py --method patchcore "
+        "--protocol fused\n```\n\n"
+        "or, without a checkpoint, `--baseline oracle --noise 0.5` to see the pages "
+        "working."
+    )
+
+
+def select_run(label: str, candidates, key: str, default: int = 0):
+    if not candidates:
+        return None
+    ids = [r.id for r in candidates]
+    return by_id[st.selectbox(label, ids, index=min(default, len(ids) - 1), key=key)]
+
+
+def metric_row(values: dict, columns: int | None = None) -> None:
+    cols = st.columns(columns or len(values))
+    for col, (name, value) in zip(cols, values.items(), strict=False):
+        col.metric(name, value)
+
+
+def fmt(x, digits: int = 3) -> str:
+    return "–" if x is None or (isinstance(x, float) and np.isnan(x)) else f"{x:.{digits}f}"
+
+
+# ---------------------------------------------------------------------- leaderboard
+
+
+def page_leaderboard() -> None:
+    st.header("Leaderboard")
+    st.caption(
+        "Every `result.json` under the run directories. AUROC is rank-based, so scores "
+        "from different methods are comparable even though their scales are not."
+    )
+
+    view = table.copy()
+    methods = sorted(view["method"].unique())
+    protocols = sorted(view["protocol"].unique())
+    c1, c2 = st.columns(2)
+    chosen_methods = c1.multiselect("Method", methods, default=methods)
+    chosen_protocols = c2.multiselect("Protocol", protocols, default=protocols)
+    view = view[view["method"].isin(chosen_methods) & view["protocol"].isin(chosen_protocols)]
+    if view.empty:
+        st.info("Nothing matches these filters.")
+        return
+
+    metric = st.selectbox("Sort / chart by", list(lib.HEADLINE_METRICS), index=0)
+    view = view.sort_values(metric, ascending=False, na_position="last")
+
+    st.dataframe(
+        view.style.format(dict.fromkeys((*lib.HEADLINE_METRICS, "frame_ap"), "{:.3f}")).apply(
+            lambda f: lib.heat_style(f, 0.5, 1.0, "blues", subset=list(lib.HEADLINE_METRICS)),
+            axis=None,
+        ),
+        width="stretch",
+        hide_index=True,
+    )
+
+    chart = (
+        alt.Chart(view.dropna(subset=[metric]))
+        .mark_bar()
+        .encode(
+            y=alt.Y("run:N", sort="-x", title=None),
+            x=alt.X(f"{metric}:Q", scale=alt.Scale(domain=[0.4, 1.0]), title=metric),
+            color=alt.Color("method:N", legend=alt.Legend(orient="bottom")),
+            tooltip=["run", "method", "protocol", "unit", *lib.HEADLINE_METRICS],
+        )
+        .properties(height=max(140, 26 * len(view)))
+    )
+    chance = alt.Chart(pd.DataFrame({"x": [0.5]}))
+    rule = chance.mark_rule(strokeDash=[4, 4], color="grey").encode(x="x:Q")
+    st.altair_chart(chart + rule, width="stretch")
+    st.caption("Dashed line: chance. A per-camera row is one camera's model on its own frames.")
+
+    st.subheader("Frame → view → passage")
+    st.caption(
+        "How far pooling carries a method. The coarser units are never predicted directly; "
+        "they pool the same frame scores, so a large gap means the evidence is there but "
+        "single frames are noisy."
+    )
+    units = lib.unit_table([by_id[r] for r in view["run"]])
+    if not units.empty:
+        st.altair_chart(
+            alt.Chart(units.dropna(subset=["auroc"]))
+            .mark_line(point=True)
+            .encode(
+                x=alt.X("eval_unit:N", sort=["frame", "view", "passage"], title=None),
+                y=alt.Y("auroc:Q", scale=alt.Scale(domain=[0.3, 1.0])),
+                color=alt.Color("run:N", legend=alt.Legend(orient="bottom", columns=2)),
+                tooltip=["run", "eval_unit", "auroc", "ap", "n_normal", "n_anomalous"],
+            )
+            .properties(height=320),
+            width="stretch",
+        )
+
+    with st.expander("Full result.md of one run"):
+        run = select_run("Run", [by_id[r] for r in view["run"]], key="md_run")
+        if run is not None:
+            st.markdown(run.markdown or "_no result.md_")
+
+
+# ----------------------------------------------------------------------- breakdowns
+
+
+def page_breakdowns() -> None:
+    st.header("Breakdowns")
+    st.caption(
+        "Robustness is the point of the dataset, so these are the numbers that matter more "
+        "than the headline: a mean over a test set that is half nominal hides the "
+        "conditions a method cannot handle."
+    )
+
+    chosen = st.multiselect(
+        "Runs", [r.id for r in runs], default=[r.id for r in runs][: min(4, len(runs))]
+    )
+    if not chosen:
+        st.info("Pick at least one run.")
+        return
+    selected = [by_id[c] for c in chosen]
+
+    breakdown = st.selectbox("Breakdown", list(lib.BREAKDOWNS))
+    frame = lib.breakdown_table(selected, breakdown)
+    if frame.empty:
+        st.info("The selected runs carry no numbers for this breakdown.")
+        return
+
+    metrics = sorted(frame["metric"].unique())
+    default = metrics.index("auroc") if "auroc" in metrics else 0
+    metric = st.selectbox("Metric", metrics, index=default)
+    frame = frame[frame["metric"] == metric].dropna(subset=["value"])
+    if frame.empty:
+        st.info("No values for that metric.")
+        return
+
+    st.altair_chart(
+        alt.Chart(frame)
+        .mark_bar()
+        .encode(
+            x=alt.X("group:N", title=None, sort="-y"),
+            y=alt.Y("value:Q", title=metric, scale=alt.Scale(domain=[0.0, 1.0])),
+            color=alt.Color("run:N", legend=alt.Legend(orient="bottom", columns=2)),
+            xOffset="run:N",
+            tooltip=["run", "group", "value", "n_normal", "n_anomalous"],
+        )
+        .properties(height=340),
+        width="stretch",
+    )
+
+    pivot = frame.pivot_table(index="group", columns="run", values="value")
+    st.dataframe(
+        pivot.style.format("{:.3f}").apply(
+            lambda f: lib.heat_style(f, 0.4, 1.0, "redgreen"), axis=None
+        ),
+        width="stretch",
+    )
+
+    if len(chosen) > 1:
+        st.subheader("Difference against a reference run")
+        reference = st.selectbox("Reference", chosen, key="delta_ref")
+        delta = pivot.sub(pivot[reference], axis=0).drop(columns=[reference])
+        st.dataframe(
+            delta.style.format("{:+.3f}").apply(
+                lambda f: lib.heat_style(f, -0.2, 0.2, "diverging"), axis=None
+            ),
+            width="stretch",
+        )
+        st.caption(
+            f"Positive = better than `{reference}` on that group. A method that wins on "
+            "average while losing on one condition is the failure mode this table exists "
+            "to catch."
+        )
+
+
+# --------------------------------------------------------------------- scores & ROC
+
+
+def page_scores() -> None:
+    st.header("Scores & ROC")
+    if not with_predictions:
+        needs_dump()
+        return
+    chosen = st.multiselect(
+        "Runs (need a prediction dump)",
+        [r.id for r in with_predictions],
+        default=[with_predictions[0].id],
+    )
+    if not chosen:
+        return
+
+    frames = {}
+    for run_id in chosen:
+        frame = load_predictions(by_id[run_id])
+        if not frame.empty:
+            frames[run_id] = frame
+    if not frames:
+        st.info("The selected dumps are empty.")
+        return
+
+    conditions = sorted({c for f in frames.values() for c in f["condition"].unique()})
+    cameras = sorted({c for f in frames.values() for c in f["camera"].unique()})
+    c1, c2 = st.columns(2)
+    keep_conditions = c1.multiselect("Condition", conditions, default=conditions)
+    keep_cameras = c2.multiselect("Camera", cameras, default=cameras)
+
+    rows, roc, pr = [], [], []
+    for run_id, frame in frames.items():
+        subset = frame[
+            frame["condition"].isin(keep_conditions) & frame["camera"].isin(keep_cameras)
+        ]
+        if subset.empty:
+            continue
+        # Ranked, so two methods on wildly different scales share one axis honestly.
+        subset = subset.assign(rank=subset["score"].rank(pct=True), run=run_id)
+        rows.append(subset[["run", "rank", "score", "y", "condition", "camera"]])
+        roc.append(lib.roc_points(subset["score"], subset["y"]).assign(run=run_id))
+        pr.append(lib.pr_points(subset["score"], subset["y"]).assign(run=run_id))
+    if not rows:
+        st.info("Nothing left after those filters.")
+        return
+    scores = pd.concat(rows)
+
+    st.subheader("Score distribution, normal vs anomalous")
+    st.caption(
+        "Scores are rank-normalised within each run. Overlap between the two humps is the "
+        "error any threshold has to pay for."
+    )
+    st.altair_chart(
+        alt.Chart(scores)
+        .transform_calculate(klass="datum.y == 1 ? 'anomalous' : 'normal'")
+        .mark_area(opacity=0.55, interpolate="step")
+        .encode(
+            x=alt.X("rank:Q", bin=alt.Bin(maxbins=60), title="score percentile within run"),
+            y=alt.Y("count():Q", stack=None, title="frames"),
+            color=alt.Color(
+                "klass:N",
+                scale=alt.Scale(domain=["normal", "anomalous"], range=["#4c78a8", "#e45756"]),
+                legend=alt.Legend(orient="bottom", title=None),
+            ),
+            row=alt.Row("run:N", title=None, header=alt.Header(labelFontSize=11)),
+        )
+        .properties(height=110),
+        width="stretch",
+    )
+
+    left, right = st.columns(2)
+    with left:
+        st.subheader("ROC")
+        curves = pd.concat(roc)
+        diagonal = (
+            alt.Chart(pd.DataFrame({"fpr": [0, 1], "tpr": [0, 1]}))
+            .mark_line(strokeDash=[4, 4], color="grey")
+            .encode(x="fpr:Q", y="tpr:Q")
+        )
+        st.altair_chart(
+            diagonal
+            + alt.Chart(curves)
+            .mark_line()
+            .encode(
+                x=alt.X("fpr:Q", title="false positive rate"),
+                y=alt.Y("tpr:Q", title="true positive rate"),
+                color=alt.Color("run:N", legend=alt.Legend(orient="bottom", columns=1)),
+                tooltip=["run", "fpr", "tpr", "threshold"],
+            )
+            .properties(height=320),
+            width="stretch",
+        )
+    with right:
+        st.subheader("Precision–recall")
+        st.altair_chart(
+            alt.Chart(pd.concat(pr))
+            .mark_line()
+            .encode(
+                x=alt.X("recall:Q"),
+                y=alt.Y("precision:Q", scale=alt.Scale(domain=[0, 1])),
+                color=alt.Color("run:N", legend=alt.Legend(orient="bottom", columns=1)),
+                tooltip=["run", "recall", "precision", "threshold"],
+            )
+            .properties(height=320),
+            width="stretch",
+        )
+
+    st.subheader("Per-frame localisation quality")
+    st.caption(
+        "Pixel AUROC of each *individual* anomalous frame, computed at dump time on the "
+        "stored map. The pooled pixel AUROC in the leaderboard is an average over 1.1e10 "
+        "pixels and cannot show that a method nails most frames and misses a few entirely."
+    )
+    localisation = pd.concat(
+        f.assign(run=run_id) for run_id, f in frames.items() if "pixel_auroc" in f
+    )
+    localisation = localisation[(localisation["y"] == 1) & localisation["pixel_auroc"].notna()]
+    if localisation.empty:
+        st.info("No per-frame localisation numbers — the dumps were written without maps.")
+        return
+    st.altair_chart(
+        alt.Chart(localisation)
+        .mark_boxplot(extent="min-max")
+        .encode(
+            x=alt.X("condition:N", title=None),
+            y=alt.Y("pixel_auroc:Q", scale=alt.Scale(domain=[0, 1])),
+            color=alt.Color("run:N", legend=alt.Legend(orient="bottom", columns=2)),
+        )
+        .properties(height=320),
+        width="stretch",
+    )
+
+
+# ------------------------------------------------------------------ failure explorer
+
+
+def operating_point(frame: pd.DataFrame) -> float:
+    """Pick the threshold the failure lists are defined against."""
+    mode = st.radio(
+        "Operating point",
+        ["target false-positive rate", "best F1", "manual percentile"],
+        horizontal=True,
+    )
+    scores, labels = frame["score"].to_numpy(), frame["y"].to_numpy()
+    if mode == "target false-positive rate":
+        fpr = st.slider("Allowed FPR on normal frames", 0.01, 0.5, 0.05, 0.01)
+        threshold = threshold_at_fpr(scores, labels, fpr)
+        st.caption(
+            "Set on the normal frames alone — the operating point the one-class splits' "
+            "OK-only validation set exists to provide. (Here it is read off the test "
+            "normals, which is a diagnostic, not a protocol.)"
+        )
+    elif mode == "best F1":
+        threshold, f1 = best_f1_threshold(scores, labels)
+        st.caption(f"F1-maximising cut: {f1:.3f}. An upper bound no deployment can tune to.")
+    else:
+        percentile = st.slider("Threshold at score percentile", 0.0, 100.0, 80.0, 0.5)
+        threshold = float(np.percentile(scores, percentile))
+    return float(threshold)
+
+
+def apply_filters(frame: pd.DataFrame, key: str) -> pd.DataFrame:
+    c1, c2, c3, c4 = st.columns(4)
+    conditions = sorted(frame["condition"].unique())
+    cameras = sorted(frame["camera"].unique())
+    classes = sorted(frame["defect_class"].unique())
+    parts = sorted(frame["part_id"].unique())
+    keep = frame[
+        frame["condition"].isin(c1.multiselect("Condition", conditions, conditions, key=f"{key}c"))
+        & frame["camera"].isin(c2.multiselect("Camera", cameras, cameras, key=f"{key}cam"))
+        & frame["defect_class"].isin(
+            c3.multiselect("Defect class", classes, classes, key=f"{key}d")
+        )
+        & frame["part_id"].isin(c4.multiselect("Part", parts, parts, key=f"{key}p"))
+    ]
+    return keep
+
+
+def failure_subset(frame: pd.DataFrame, mode: str) -> pd.DataFrame:
+    """The rows of one failure mode, worst first."""
+    if mode == "missed defects (FN)":
+        return frame[frame["outcome"] == "FN"].sort_values("margin")
+    if mode == "false alarms (FP)":
+        return frame[frame["outcome"] == "FP"].sort_values("margin", ascending=False)
+    if mode == "mislocalised hits":
+        return frame[frame["mislocalised"]].sort_values("margin", ascending=False)
+    if mode == "weak localisation":
+        hits = frame[(frame["outcome"] == "TP") & frame["pixel_auroc"].notna()]
+        return hits.sort_values("pixel_auroc")
+    return frame.sort_values("score", ascending=False)
+
+
+def show_frame(record: dict, run_list, shared_scale: bool, options: dict) -> None:
+    """One frame, one column per run, over the same image."""
+    import json
+
+    paths = lib.frame_paths(record, dataset_root)
+    maps, records = {}, {}
+    for run in run_list:
+        frame = load_predictions(run)
+        match = frame[frame["id"] == record["id"]]
+        if match.empty:
+            continue
+        # The caller's record already carries the outcome and margin of the run it came
+        # from; refetching would replace them with the un-thresholded row.
+        row = record if run is run_list[0] else match.iloc[0].to_dict()
+        records[run.id] = row
+        maps[run.id] = _heatmap(str(run.predictions_dir), json.dumps(row, default=str))
+
+    vmin = vmax = None
+    if shared_scale:
+        # Two maps on their own scales always look equally hot; one scale is the only way
+        # to see that a method is uniformly unsure rather than confidently wrong.
+        values = [m for m in maps.values() if m is not None]
+        if values:
+            vmin = float(min(float(np.min(m)) for m in values))
+            vmax = float(max(float(np.max(m)) for m in values))
+
+    columns = st.columns(len(run_list) or 1)
+    for col, run in zip(columns, run_list, strict=False):
+        row = records.get(run.id)
+        with col:
+            st.markdown(f"**{run.id}**")
+            if row is None:
+                st.caption("this run did not score this frame")
+                continue
+            peak = row.get("peak_yx")
+            image = lib.compose(
+                paths["image"],
+                maps.get(run.id),
+                truth_path=paths["anomaly"],
+                object_path=paths["object"],
+                alpha=options["alpha"],
+                cmap=options["cmap"],
+                vmin=vmin,
+                vmax=vmax,
+                show_truth=options["show_truth"],
+                crop_to_object=options["crop"],
+                peak=peak if options["show_peak"] and isinstance(peak, list) else None,
+                width=options["width"],
+            )
+            st.image(image, width="stretch")
+            st.caption(
+                f"score {row['score']:.4f} · percentile {row.get('percentile', float('nan')):.3f}"
+                + (f" · {row['outcome']}" if "outcome" in row else "")
+                + (
+                    f" · frame pixel AUROC {fmt(row.get('pixel_auroc'))}"
+                    if pd.notna(row.get("pixel_auroc"))
+                    else ""
+                )
+                + (
+                    f" · peak {'inside' if row.get('peak_in_gt') else 'outside'} GT"
+                    if pd.notna(row.get("gt_px")) and row.get("gt_px")
+                    else ""
+                )
+            )
+
+    st.caption(
+        f"`{record['id']}` — {record['condition']}, {record['passage_label']} part "
+        f"{record['part_id']}, defect: {record.get('defect_class', '-')}. "
+        "Green outline: ground truth. Cross: the map's hottest pixel."
+    )
+    st.image(lib.colorbar(cmap=options["cmap"]), caption="cold → hot")
+
+
+def viewer_options(key: str) -> dict:
+    with st.expander("Display", expanded=False):
+        c1, c2, c3 = st.columns(3)
+        options = {
+            "alpha": c1.slider("Heatmap opacity", 0.0, 1.0, 0.65, 0.05, key=f"{key}a"),
+            "cmap": c1.selectbox("Colour map", list(lib.COLORMAPS), key=f"{key}cm"),
+            "width": c2.select_slider(
+                "Width (px)", [320, 420, 520, 700, 900], value=520, key=f"{key}w"
+            ),
+            "crop": c2.checkbox("Crop to the object", True, key=f"{key}cr"),
+            "show_truth": c3.checkbox("Outline ground truth", True, key=f"{key}t"),
+            "show_peak": c3.checkbox("Mark the map's peak", True, key=f"{key}pk"),
+        }
+    return options
+
+
+def page_failures() -> None:
+    st.header("Failure explorer")
+    if not with_predictions:
+        needs_dump()
+        return
+
+    c1, c2 = st.columns([2, 3])
+    with c1:
+        primary = select_run("Run to analyse", with_predictions, key="fail_primary")
+    with c2:
+        others = st.multiselect(
+            "Compare heatmaps against",
+            [r.id for r in with_predictions if r.id != primary.id],
+            help="Shown side by side for whichever frame is selected below.",
+        )
+    run_list = [primary] + [by_id[o] for o in others]
+
+    frame = load_predictions(primary)
+    if frame.empty:
+        st.info("This dump is empty.")
+        return
+
+    threshold = operating_point(frame)
+    labelled = lib.label_outcomes(frame, threshold)
+    counts = confusion(frame["score"], frame["y"], threshold)
+    metric_row(
+        {
+            "threshold": f"{threshold:.4f}",
+            "missed (FN)": counts["fn"],
+            "false alarms (FP)": counts["fp"],
+            "recall": f"{counts['tpr']:.3f}",
+            "precision": f"{counts['precision']:.3f}",
+            "F1": f"{counts['f1']:.3f}",
+        }
+    )
+
+    mode = st.selectbox("Failure mode", list(FAILURE_MODES))
+    st.caption(FAILURE_MODES[mode])
+    if mode == "mislocalised hits":
+        tolerance = st.slider(
+            "How far the peak may sit from the defect (in object widths)",
+            0.0,
+            0.5,
+            lib.DEFAULT_LOCALISATION_TOLERANCE,
+            0.01,
+        )
+        labelled = lib.label_outcomes(frame, threshold, tolerance)
+        st.caption(
+            "At 0 this asks the hottest *pixel* to land inside a defect a few pixels wide, "
+            "which counts near misses as failures; the default of 0.1 object widths is "
+            "about one defect away."
+        )
+    filtered = apply_filters(labelled, key="fail")
+    subset = failure_subset(filtered, mode)
+
+    if subset.empty:
+        st.success("No frames of this kind under the current threshold and filters.")
+        return
+
+    st.markdown(f"**{len(subset)} frames** — click a row to open it.")
+    columns = [
+        "id",
+        "condition",
+        "camera",
+        "part_id",
+        "defect_class",
+        "score",
+        "margin",
+        "outcome",
+        "pixel_auroc",
+        "peak_in_gt",
+        "peak_distance_rel",
+        "gt_px",
+    ]
+    columns = [c for c in columns if c in subset.columns]
+    event = st.dataframe(
+        subset[columns].head(400),
+        width="stretch",
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        column_config={
+            "score": st.column_config.NumberColumn(format="%.4f"),
+            "margin": st.column_config.NumberColumn(format="%+.4f"),
+            "pixel_auroc": st.column_config.NumberColumn(format="%.3f"),
+            "peak_distance_rel": st.column_config.NumberColumn(
+                "peak distance", format="%.2f", help="object widths from the ground truth"
+            ),
+        },
+        key="failure_table",
+    )
+
+    rows = event.selection.rows if event and event.selection else []
+    index = rows[0] if rows else 0
+    record = subset.head(400).iloc[index].to_dict()
+    options = viewer_options("fail")
+    shared = st.checkbox(
+        "One colour scale across the compared runs", value=False, key="fail_shared"
+    )
+    show_frame(record, run_list, shared, options)
+
+    with st.expander("Where these failures are concentrated"):
+        pivot = (
+            failure_subset(labelled, mode)
+            .groupby(["condition", "camera"])
+            .size()
+            .rename("frames")
+            .reset_index()
+        )
+        st.altair_chart(
+            alt.Chart(pivot)
+            .mark_rect()
+            .encode(
+                x=alt.X("camera:N", title=None),
+                y=alt.Y("condition:N", title=None),
+                color=alt.Color("frames:Q", scale=alt.Scale(scheme="reds")),
+                tooltip=["condition", "camera", "frames"],
+            )
+            .properties(height=200),
+            width="stretch",
+        )
+        st.caption(
+            "Counts, not rates — a condition with more frames contributes more. Use the "
+            "Breakdowns page for the per-condition AUROC."
+        )
+
+
+# ------------------------------------------------------------------ passage timeline
+
+
+def page_timeline() -> None:
+    st.header("Passage timeline")
+    st.caption(
+        "A passage is one object crossing the belt, and its score is pooled over frames. "
+        "This is the sequence behind that pooling: where in the crossing the defect "
+        "becomes visible, and whether the method follows it."
+    )
+    if not with_predictions:
+        needs_dump()
+        return
+
+    chosen = st.multiselect(
+        "Runs", [r.id for r in with_predictions], default=[with_predictions[0].id]
+    )
+    if not chosen:
+        return
+    selected = [by_id[c] for c in chosen]
+
+    frames = {run.id: load_predictions(run) for run in selected}
+    frames = {k: v for k, v in frames.items() if not v.empty}
+    if not frames:
+        st.info("The selected dumps are empty.")
+        return
+
+    passages = sorted({p for f in frames.values() for p in f["passage"].unique()})
+    nok = [p for p in passages if "/NOK/" in p]
+    passage = st.selectbox("Passage", passages, index=passages.index(nok[0]) if nok else 0)
+
+    rows = []
+    for run_id, frame in frames.items():
+        subset = frame[frame["passage"] == passage]
+        if not subset.empty:
+            rows.append(subset.assign(run=run_id, rank=subset["score"].rank(pct=True)))
+    if not rows:
+        st.info("No run scored that passage.")
+        return
+    timeline = pd.concat(rows)
+
+    normalise_scores = st.checkbox(
+        "Rank-normalise scores within each run",
+        value=len(chosen) > 1,
+        help="Different methods live on different scales; ranks put them on one axis.",
+    )
+    y_field = "rank" if normalise_scores else "score"
+
+    shared_encoding = {
+        "x": alt.X("frame_index:Q", title="PTP frame index (shared by all three cameras)"),
+        "y": alt.Y(f"{y_field}:Q", title=y_field),
+        "color": alt.Color("run:N", legend=alt.Legend(orient="bottom", columns=2)),
+    }
+    lines = alt.Chart().mark_line().encode(**shared_encoding)
+    # Ground-truth frames marked on the same line, rather than in a second chart: the
+    # question is whether the score rises *where* the defect is visible.
+    tooltip = ["run", "camera", "frame_index", "score"]
+    tooltip += [c for c in ("gt_px", "pixel_auroc") if c in timeline.columns]
+    positives = (
+        alt.Chart()
+        .mark_point(size=45, filled=True, opacity=0.85)
+        .encode(**shared_encoding, tooltip=tooltip)
+        .transform_filter(alt.datum.y == 1)
+    )
+    st.altair_chart(
+        alt.layer(lines, positives, data=timeline)
+        .properties(height=190)
+        .facet(row=alt.Row("camera:N", title=None)),
+        width="stretch",
+    )
+    st.caption(
+        "Filled points are frames whose ground truth is non-empty. A NOK passage whose "
+        "points sit no higher than the line around them is the dataset's defining "
+        "difficulty: the defect is there, facing the wrong way."
+    )
+
+    camera = st.selectbox("Camera", sorted(timeline["camera"].unique()))
+    per_camera = timeline[(timeline["camera"] == camera) & (timeline["run"] == chosen[0])]
+    per_camera = per_camera.sort_values("frame_index")
+    if per_camera.empty:
+        return
+    indices = per_camera["frame_index"].tolist()
+    index = st.select_slider("Frame", options=indices, value=indices[len(indices) // 2])
+    record = per_camera[per_camera["frame_index"] == index].iloc[0].to_dict()
+    options = viewer_options("timeline")
+    shared = st.checkbox("One colour scale across the compared runs", value=False, key="tl_shared")
+    show_frame(record, selected, shared, options)
+
+
+PAGES = {
+    "Leaderboard": page_leaderboard,
+    "Breakdowns": page_breakdowns,
+    "Scores & ROC": page_scores,
+    "Failure explorer": page_failures,
+    "Passage timeline": page_timeline,
+}
+PAGES[page]()

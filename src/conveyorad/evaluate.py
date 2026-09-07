@@ -32,12 +32,13 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, Literal, Protocol
+from typing import Literal, Protocol
 
 import numpy as np
 
-from conveyorad.index import CAMERAS, Frame
+from conveyorad.index import CAMERAS, Frame, Passage
 from conveyorad.metrics import PixelAccumulator, PixelMetrics, average_precision, roc_auc
 from conveyorad.splits import Partition, Split, frame_defect_classes, frame_label
 
@@ -77,6 +78,37 @@ class Predictor(Protocol):
     """
 
     def __call__(self, frame: Frame) -> FramePrediction | float: ...
+
+
+@dataclass(frozen=True)
+class FrameObservation:
+    """Everything the harness knows about one frame, at the moment it scores it.
+
+    Handed to the optional ``recorder`` of :func:`evaluate`. The metrics reduce a run to a
+    handful of AUROCs and drop this; a failure analysis needs exactly this, and re-deriving
+    it costs a second full inference pass. ``truth`` and ``object_mask`` are the arrays the
+    harness had already decoded — ``truth`` is ``None`` when the method returned no map,
+    since nothing then required reading the ground truth.
+    """
+
+    frame: Frame
+    passage: Passage
+    camera: str
+    label: int
+    prediction: FramePrediction
+    object_mask: np.ndarray | None = None
+    truth: np.ndarray | None = None
+    defect_classes: tuple[str, ...] = ()
+    ambiguous: bool = False
+
+
+class Recorder(Protocol):
+    """Anything the harness can hand a :class:`FrameObservation` to.
+
+    :class:`conveyorad.predictions.PredictionWriter` is the implementation that ships.
+    """
+
+    def __call__(self, observation: FrameObservation) -> None: ...
 
 
 # ---------------------------------------------------------------------------------
@@ -194,8 +226,10 @@ class EvalResult:
                 "",
                 "| Pixel | n positive | n negative | AUROC | AP | PRO |",
                 "|---|---:|---:|---:|---:|---:|",
-                f"| all | {p.n_positive} | {p.n_negative} | {fmt(p.auroc)} |"
-                f" {fmt(p.ap)} | {fmt(p.pro)} |",
+                (
+                    f"| all | {p.n_positive} | {p.n_negative} | {fmt(p.auroc)} |"
+                    f" {fmt(p.ap)} | {fmt(p.pro)} |"
+                ),
             ]
 
         lines += ["", "**Per condition**", ""]
@@ -326,6 +360,7 @@ def evaluate(
     pooling: str = DEFAULT_POOLING,
     exclude_ambiguous: bool = False,
     per_defect_class: bool = True,
+    recorder: Recorder | None = None,
     progress: bool = True,
 ) -> EvalResult:
     """Score every frame of ``partition`` and reduce to the benchmark's three units.
@@ -339,6 +374,11 @@ def evaluate(
     **frame and pixel** metrics — the sensitivity check of §7, confirming a result does not
     hinge on counting them as negatives. They are still pooled into the view and passage
     scores, because at those units they are part of the passage whatever they show.
+
+    ``recorder`` is called once per scored frame with a :class:`FrameObservation`, including
+    the ambiguous frames an ``exclude_ambiguous`` run leaves out of the metrics (flagged as
+    such). Pass a :class:`conveyorad.predictions.PredictionWriter` to keep the per-frame
+    scores and maps for a failure analysis; the metrics themselves are unaffected.
     """
     if pooling not in POOLERS:
         raise ValueError(f"pooling must be one of {sorted(POOLERS)}, got {pooling!r}")
@@ -356,9 +396,7 @@ def evaluate(
     pixel_by_condition: dict[str, PixelAccumulator] = defaultdict(PixelAccumulator)
 
     view_groups: dict[str, _Group] = {p: _Group() for p in POOLERS}
-    view_by_condition: dict[str, dict[str, _Group]] = {
-        p: defaultdict(_Group) for p in POOLERS
-    }
+    view_by_condition: dict[str, dict[str, _Group]] = {p: defaultdict(_Group) for p in POOLERS}
     passage_scores: dict[str, list[float]] = defaultdict(list)
     passage_meta: dict[str, tuple[int, str]] = {}
 
@@ -378,7 +416,8 @@ def evaluate(
         if camera_id not in wanted_cameras:
             continue
         condition = passage.passage_type
-        annotations = view.load_annotations() if per_defect_class else None
+        want_classes = per_defect_class or recorder is not None
+        annotations = view.load_annotations() if want_classes else None
 
         view_frame_scores: list[float] = []
         for frame in view.frames:
@@ -397,6 +436,38 @@ def evaluate(
             passage_scores[passage.key].append(score)
 
             ambiguous = exclude_ambiguous and passage.label == "NOK" and label == 0
+            classes = (
+                frame_defect_classes(frame, annotations)
+                if annotations is not None and label
+                else set()
+            )
+
+            truth = None
+            if prediction.anomaly_map is not None and not ambiguous:
+                has_maps = True
+                if frame.anomaly_mask is not None:
+                    truth = _load_mask(frame.anomaly_mask)
+                else:  # a normal frame ships no anomaly mask at all
+                    truth = np.zeros(_frame_shape(frame, object_mask), dtype=bool)
+                amap = _resize_map(prediction.anomaly_map, truth.shape)
+                pixel_all.add(amap, truth, object_mask)
+                pixel_by_condition[condition].add(amap, truth, object_mask)
+
+            if recorder is not None:
+                recorder(
+                    FrameObservation(
+                        frame=frame,
+                        passage=passage,
+                        camera=camera_id,
+                        label=label,
+                        prediction=prediction,
+                        object_mask=object_mask,
+                        truth=truth,
+                        defect_classes=tuple(sorted(classes)),
+                        ambiguous=ambiguous,
+                    )
+                )
+
             if ambiguous:
                 continue
 
@@ -406,20 +477,10 @@ def evaluate(
 
             if per_defect_class:
                 if label:
-                    for cls in frame_defect_classes(frame, annotations):
+                    for cls in classes:
                         class_scores[cls].append(score)
                 else:
                     negatives.append(score)
-
-            if prediction.anomaly_map is not None:
-                has_maps = True
-                if frame.anomaly_mask is not None:
-                    truth = _load_mask(frame.anomaly_mask)
-                else:  # a normal frame ships no anomaly mask at all
-                    truth = np.zeros(_frame_shape(frame, object_mask), dtype=bool)
-                amap = _resize_map(prediction.anomaly_map, truth.shape)
-                pixel_all.add(amap, truth, object_mask)
-                pixel_by_condition[condition].add(amap, truth, object_mask)
 
         if not view_frame_scores:
             continue

@@ -118,9 +118,7 @@ class Crop:
         top = max(0, min(top, height - side))
         return left, top, side
 
-    def apply(
-        self, image: np.ndarray, frame: Frame, mask: np.ndarray | None = None
-    ) -> np.ndarray:
+    def apply(self, image: np.ndarray, frame: Frame, mask: np.ndarray | None = None) -> np.ndarray:
         """Crop ``image`` (H, W[, C], native resolution) to this frame's window."""
         if mask is None:
             mask = load_object_mask(frame)

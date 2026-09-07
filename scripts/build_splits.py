@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generate the ConveyorAD benchmark splits into ``splits/*.json``.
 
 Design (README §7): one **fixed test set** shared by every split, so the splits differ
@@ -30,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import PART_GROUPS, index_dataset  # noqa: E402
+from conveyorad.index import PART_GROUPS, index_dataset
 
 TEST_GROUPS = ("2", "3", "7+8")
 TRAIN_GROUPS = ("1", "4", "5")
@@ -198,8 +197,9 @@ def main() -> int:
 
     print("\ntest set composition by condition:")
     for cond, n in sorted(Counter(by_key[k].passage_type for k in ok_test + nok_test).items()):
-        ok_n = sum(by_key[k].passage_type == cond and by_key[k].label == "OK"
-                   for k in ok_test + nok_test)
+        ok_n = sum(
+            by_key[k].passage_type == cond and by_key[k].label == "OK" for k in ok_test + nok_test
+        )
         f_ok = sum(by_key[k].n_frames for k in ok_test if by_key[k].passage_type == cond)
         f_nok = sum(by_key[k].n_frames for k in nok_test if by_key[k].passage_type == cond)
         flag = "" if ok_n else "   <- no OK passages: image-level AUROC undefined"

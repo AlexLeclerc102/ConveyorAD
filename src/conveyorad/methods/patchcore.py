@@ -177,7 +177,6 @@ class PatchCore(Method):
     # -- fit --------------------------------------------------------------------
 
     def fit(self, frames: Sequence[Frame], val_frames: Sequence[Frame] | None = None) -> None:
-        from conveyorad.methods.data import load_object_mask
 
         cfg = self.config
         self.calibrate_crop(frames)
@@ -188,7 +187,7 @@ class PatchCore(Method):
         collected: list[torch.Tensor] = []
         for start in range(0, len(frames), cfg.batch_size):
             chunk = frames[start : start + cfg.batch_size]
-            images = np.stack([pre.image(f, load_object_mask(f)) for f in chunk])
+            images = np.stack([pre.image(f, pre.object_mask(f)) for f in chunk])
             with torch.no_grad():
                 embedded = self._embed(normalize(images).to(self.device))
             collected.append(embedded.reshape(-1, embedded.shape[-1]).cpu())
@@ -203,9 +202,7 @@ class PatchCore(Method):
             # Neighbours of every bank vector, precomputed once: the reweighting needs
             # them at test time and the bank is small enough to do it exhaustively.
             k = min(cfg.reweight_neighbours, self.bank.shape[0])
-            self.bank_neighbours = torch.cdist(self.bank, self.bank).topk(
-                k, largest=False
-            ).indices
+            self.bank_neighbours = torch.cdist(self.bank, self.bank).topk(k, largest=False).indices
 
     # -- inference --------------------------------------------------------------
 
@@ -223,9 +220,7 @@ class PatchCore(Method):
 
         height, width = self.grid  # type: ignore[misc]
         maps = patch_scores.reshape(b, 1, height, width)
-        maps = F.interpolate(
-            maps, size=images.shape[-2:], mode="bilinear", align_corners=False
-        )
+        maps = F.interpolate(maps, size=images.shape[-2:], mode="bilinear", align_corners=False)
         maps = self.blur.to(maps.device)(maps)
 
         scores = None

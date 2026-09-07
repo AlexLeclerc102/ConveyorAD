@@ -19,7 +19,17 @@ viz = [
     "altair>=5.0",
     "opencv-python-headless>=4.9",
 ]
-dev = ["ruff>=0.5", "pytest>=8.0"]
+dev = [
+    # 0.16 for the rule set the lint config below pins, and because its E402 understands
+    # the sys.path preamble the scripts open with.
+    "ruff>=0.16",
+    "pytest>=8.0",
+    # Only so tests/test_methods_parity.py can import the reference repos' own modules,
+    # which pull these in for their metrics and plots. Nothing in conveyorad uses them.
+    "scikit-learn>=1.3",
+    "matplotlib>=3.7",
+    "scikit-image>=0.22",
+]
 # Reference methods (Phase 4). Kept out of the core dependencies on purpose: the
 # harness is pure NumPy/Pillow so it installs next to any method's pinned deps.
 methods = [
@@ -38,10 +48,28 @@ packages = ["src/conveyorad"]
 [tool.ruff]
 line-length = 100
 
+[tool.ruff.lint]
+# Pinned explicitly. Ruff's implicit default set grows with every release, so leaving it
+# unset means `ruff check` reports a different repository on each upgrade -- which is how
+# 57 findings appeared here without a line of code changing.
+select = ["E", "W", "F", "I", "UP", "B", "C4", "ISC", "EXE", "NPY", "RUF"]
+ignore = [
+    # Docstrings and printed tables use en dashes and the multiplication sign on purpose;
+    # they are not mistyped "-" and "x".
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.format]
+# Ruff formats Python inside Markdown fences too, which reflows the aligned comment
+# columns the README leans on to annotate its examples.
+exclude = ["*.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
 markers = [
     "slow: needs torch; trains a tiny model end to end",
-    "parity: compares against the reference repos under ~/buawei",
+    "parity: compares against the reference repos under $CONVEYORAD_REFERENCE_ROOT (~/buawei)",
 ]

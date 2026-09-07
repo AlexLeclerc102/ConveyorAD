@@ -20,7 +20,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import (  # noqa: E402
+from conveyorad.index import (
     COCO_CATEGORY_ANOMALY,
     COCO_CATEGORY_OBJECT,
     anomaly_types_of,
@@ -87,9 +87,7 @@ def view_annotations(path_str: str) -> dict:
         fname = by_id.get(a["image_id"])
         if fname is not None:
             out[fname].append(a)
-    declared = (
-        (ann["images"][0]["width"], ann["images"][0]["height"]) if ann["images"] else None
-    )
+    declared = (ann["images"][0]["width"], ann["images"][0]["height"]) if ann["images"] else None
     return {"by_file": dict(out), "declared_size": declared}
 
 
@@ -163,8 +161,9 @@ def _type_map(annotations: list[dict], shape) -> np.ndarray | None:
         value = min(types) if types else 255
         for poly in a.get("segmentation") or []:
             if len(poly) >= 6:
-                draw.polygon([(poly[i], poly[i + 1]) for i in range(0, len(poly) - 1, 2)],
-                             fill=value)
+                draw.polygon(
+                    [(poly[i], poly[i + 1]) for i in range(0, len(poly) - 1, 2)], fill=value
+                )
                 drew = True
     return np.asarray(canvas) if drew else None
 
@@ -235,7 +234,7 @@ def page_browse() -> None:
     )
 
     cols = st.columns(len(passage.views))
-    for col, (camera_id, view) in zip(cols, sorted(passage.views.items())):
+    for col, (camera_id, view) in zip(cols, sorted(passage.views.items()), strict=True):
         frame = next((f for f in view.frames if f.frame_index == idx), None)
         with col:
             st.markdown(f"**{camera_id}**")
@@ -305,9 +304,7 @@ def page_stats() -> None:
 
     st.markdown("#### Passages and frames by condition")
     pivot = (
-        df.pivot_table(
-            index="type", columns="label", values="key", aggfunc="count", fill_value=0
-        )
+        df.pivot_table(index="type", columns="label", values="key", aggfunc="count", fill_value=0)
         .join(
             df.pivot_table(
                 index="type", columns="label", values="frames", aggfunc="sum", fill_value=0
@@ -385,8 +382,12 @@ def page_issues() -> None:
     st.dataframe(
         pd.DataFrame(
             [
-                {"check": name, "failures": n, "status": "ok" if not n else "FAIL",
-                 "detail": detail}
+                {
+                    "check": name,
+                    "failures": n,
+                    "status": "ok" if not n else "FAIL",
+                    "detail": detail,
+                }
                 for name, n, detail in checks
             ]
         ),
@@ -446,8 +447,12 @@ def page_issues() -> None:
             )
             if blank:
                 rows.append(
-                    {"passage": p.key, "camera": camera_id, "frames": len(v.frames),
-                     "frames without a visible defect": blank}
+                    {
+                        "passage": p.key,
+                        "camera": camera_id,
+                        "frames": len(v.frames),
+                        "frames without a visible defect": blank,
+                    }
                 )
     st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True, height=260)
     st.caption(

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -126,6 +127,43 @@ class Preprocessor:
             tmp.replace(path)
         return out
 
+    def _object_mask_cache_path(self, frame: Frame) -> Path | None:
+        # Deliberately not under ``self.tag``: the native-resolution mask is the raw
+        # ground truth, identical for every image_size and every crop, so all
+        # preprocessing configurations share one copy of it.
+        if self.cache_dir is None:
+            return None
+        return Path(self.cache_dir) / "objmask" / f"{frame_key(frame)}.npz"
+
+    def object_mask(self, frame: Frame) -> np.ndarray:
+        """:func:`~conveyorad.methods.crop.load_object_mask`, with the on-disk cache.
+
+        The mask PNG is 2456x1842 and costs ~11 ms to decode, once per frame on every
+        pass. Profiling the evaluation loop put that at 47 % of its time -- more than five
+        times the model's own GPU work -- so the decoded mask is cached bit-packed: 565 KB
+        per frame against the 4.5 MB a bool array would cost, and far quicker to read back
+        than to decode.
+        """
+        path = self._object_mask_cache_path(frame)
+        if path is not None and path.exists():
+            try:
+                with np.load(path) as doc:
+                    packed, shape = doc["packed"], tuple(int(v) for v in doc["shape"])
+            # A half-written npz reads as a broken zip, which is not an OSError.
+            except (zipfile.BadZipFile, ValueError, OSError, KeyError):
+                path.unlink(missing_ok=True)
+            else:
+                flat = np.unpackbits(packed, count=int(np.prod(shape)))
+                return flat.astype(bool).reshape(shape)
+
+        mask = load_object_mask(frame)
+        if path is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp.npz")
+            np.savez(tmp, packed=np.packbits(mask), shape=np.asarray(mask.shape))
+            tmp.replace(path)
+        return mask
+
     def mask(self, arr: np.ndarray | None, frame: Frame, obj: np.ndarray | None = None):
         """Bring a native-resolution boolean mask into model-input coordinates."""
         if arr is None:
@@ -182,7 +220,8 @@ class FrameDataset:
         import torch
 
         frame = self.frames[i]
-        obj = load_object_mask(frame) if (self.pre.crop is not None or self.with_masks) else None
+        needs_mask = self.pre.crop is not None or self.with_masks
+        obj = self.pre.object_mask(frame) if needs_mask else None
         image = self.pre.image(frame, obj)
 
         item: dict = {"index": i}

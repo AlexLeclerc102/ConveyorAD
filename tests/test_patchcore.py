@@ -14,7 +14,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from conveyorad.methods.patchcore import (
+from conveyorad.methods.patchcore import (  # noqa: E402  after the torch skip guard
     PatchCore,
     PatchCoreConfig,
     _patchify,
@@ -26,9 +26,7 @@ def naive_greedy_coreset(points: np.ndarray, n: int, start: int) -> list[int]:
     """The definition: repeatedly take the point furthest from the selected set."""
     chosen = [start]
     for _ in range(n - 1):
-        dist = np.min(
-            np.linalg.norm(points[:, None, :] - points[None, chosen, :], axis=2), axis=1
-        )
+        dist = np.min(np.linalg.norm(points[:, None, :] - points[None, chosen, :], axis=2), axis=1)
         chosen.append(int(np.argmax(dist)))
     return chosen
 
@@ -82,9 +80,7 @@ def test_nearest_neighbour_distance_matches_an_exhaustive_search():
     queries = torch.randn(7, 12, generator=torch.Generator().manual_seed(1))
 
     got = torch.cdist(queries, bank).min(dim=1).values
-    expected = torch.stack(
-        [torch.linalg.vector_norm(bank - q, dim=1).min() for q in queries]
-    )
+    expected = torch.stack([torch.linalg.vector_norm(bank - q, dim=1).min() for q in queries])
     torch.testing.assert_close(got, expected)
 
 
@@ -167,9 +163,7 @@ def test_the_object_mask_dilates_rather_than_erodes_at_feature_resolution():
     kept = _mask_patch_scores(scores, mask, 8, 8)
     assert kept.sum() > 0
 
-    eroding = (
-        torch.nn.functional.interpolate(mask, size=(8, 8), mode="bilinear") > 0.5
-    ).float()
+    eroding = (torch.nn.functional.interpolate(mask, size=(8, 8), mode="bilinear") > 0.5).float()
     assert eroding.sum() == 0  # the approach this replaced
 
 

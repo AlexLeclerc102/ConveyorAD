@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 #: ``np.trapezoid`` is NumPy >= 2; the project supports 1.24 upwards.
-_trapezoid = getattr(np, "trapezoid", None) or np.trapz
+_trapezoid = getattr(np, "trapezoid", None) or np.trapz  # noqa: NPY201
 
 #: Upper limit of the false-positive rate that PRO integrates over, per the MVTec AD
 #: convention. The curve is normalised by this, so a perfect map still scores 1.0.
@@ -164,9 +164,9 @@ class ScoreHistogram:
         if self.total == 0:
             return np.full(fprs.shape, np.inf)
         # survival[i] = fraction of values >= edges[i]; decreasing, so flip to interpolate.
-        survival = 1.0 - np.concatenate(
-            [[0.0], np.cumsum(self.counts, dtype=np.float64)]
-        ) / self.total
+        survival = (
+            1.0 - np.concatenate([[0.0], np.cumsum(self.counts, dtype=np.float64)]) / self.total
+        )
         edges = self.edges
         return np.interp(fprs, survival[::-1], edges[::-1])
 
@@ -184,14 +184,14 @@ def connected_components(mask: np.ndarray) -> list[np.ndarray]:
     keeps PRO independent of SciPy/OpenCV without paying for a full-image labelling.
     """
     mask = np.asarray(mask, dtype=bool)
-    height, width = mask.shape
+    _height, width = mask.shape
     runs: list[tuple[int, int, int]] = []  # (row, col_start, col_end_exclusive)
     runs_by_row: dict[int, list[int]] = {}
     for row in np.flatnonzero(mask.any(axis=1)).tolist():
         line = mask[row]
         edges = np.flatnonzero(np.diff(np.concatenate(([False], line, [False])).astype(np.int8)))
         ids = []
-        for start, end in zip(edges[0::2].tolist(), edges[1::2].tolist()):
+        for start, end in zip(edges[0::2].tolist(), edges[1::2].tolist(), strict=True):
             ids.append(len(runs))
             runs.append((row, start, end))
         runs_by_row[row] = ids

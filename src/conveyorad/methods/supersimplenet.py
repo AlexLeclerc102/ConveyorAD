@@ -152,8 +152,7 @@ class FeatureExtractor(nn.Module):
         maps = self.body(images)
         h, w = maps[0].shape[-2:]
         resized = [
-            F.interpolate(m, size=(h * 2, w * 2), mode="bilinear", align_corners=True)
-            for m in maps
+            F.interpolate(m, size=(h * 2, w * 2), mode="bilinear", align_corners=True) for m in maps
         ]
         return self.pooler(torch.cat(resized, dim=1))
 

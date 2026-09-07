@@ -18,12 +18,31 @@ from torch import nn
 
 def pick_device(device: str = "auto") -> torch.device:
     if device != "auto":
-        return torch.device(device)
+        resolved = torch.device(device)
+        if resolved.type == "cuda":
+            _disable_conv_tf32()
+        return resolved
     if torch.cuda.is_available():
+        _disable_conv_tf32()
         return torch.device("cuda")
     if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
+
+
+def _disable_conv_tf32() -> None:
+    """Make cuDNN convolutions full fp32, matching torch's own matmul default.
+
+    torch already defaults matmul to ``highest`` precision, but leaves cuDNN's TF32 on, so
+    convolutions silently run at ~10 mantissa bits while matmuls run at 24. That asymmetry
+    is not free here: TF32 makes a score depend on the shape of the batch it was computed
+    in. Measured on EfficientAD, the same frame scores 0.0025040 in a batch of six and
+    0.0025109 alone — 2.7e-3 relative, against the 1e-4 that
+    ``test_the_batch_predictor_matches_direct_prediction`` requires. A benchmark number
+    that moves with the eval batch size is not a benchmark number, so convolutions are
+    held to the same precision as everything else.
+    """
+    torch.backends.cudnn.allow_tf32 = False
 
 
 def freeze(module: nn.Module) -> nn.Module:

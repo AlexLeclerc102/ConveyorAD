@@ -109,8 +109,9 @@ def test_camera_restriction(toy_split):
 
 
 def test_per_camera_protocol_runs_three_independent_evaluations(toy_split):
-    results = evaluate_per_camera(toy_split, lambda camera: Oracle(with_maps=False),
-                                  phase=1, progress=False)
+    results = evaluate_per_camera(
+        toy_split, lambda camera: Oracle(with_maps=False), phase=1, progress=False
+    )
     assert set(results) == set(CAMERAS)
     # camera_2 is blind to group 2's defect, so its passages look normal to it — but the
     # remaining defective passages still separate perfectly.

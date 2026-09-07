@@ -3,27 +3,27 @@
 from conveyorad.index import (
     ANOMALY_TYPE_IDS,
     ANOMALY_TYPE_NAMES,
-    DEFECT_CLASSES,
     CAMERAS,
-    Frame,
+    DEFECT_CLASSES,
     PART_GROUPS,
-    Passage,
     PASSAGE_TYPES,
+    Frame,
+    Passage,
     index_dataset,
 )
 
 __all__ = [
     "ANOMALY_TYPE_IDS",
     "ANOMALY_TYPE_NAMES",
-    "DEFECT_CLASSES",
     "CAMERAS",
-    "Frame",
-    "Passage",
+    "DEFECT_CLASSES",
     "PART_GROUPS",
     "PASSAGE_TYPES",
+    "Frame",
+    "Passage",
     "index_dataset",
 ]
-from conveyorad.splits import Split, available_splits, frame_label, load_split  # noqa: E402
+from conveyorad.splits import Split, available_splits, frame_label, load_split
 
 __all__ += ["Split", "available_splits", "frame_label", "load_split"]
 

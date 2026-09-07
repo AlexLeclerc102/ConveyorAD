@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Split part 8's conflated type `8` into the pen stripe (8) and the two dots (6).
 
 Parts 7 and 8 are the same physical connector (README §6.2): part 7 carries a black pen
@@ -35,7 +34,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import COCO_CATEGORY_ANOMALY, anomaly_types_of, index_dataset  # noqa: E402
+from conveyorad.index import COCO_CATEGORY_ANOMALY, anomaly_types_of, index_dataset
 
 PART = "8"
 STRIPE_TYPE = 8
@@ -66,7 +65,7 @@ def main() -> int:
     # --- preconditions -----------------------------------------------------------
     in_band = []
     already_split = 0
-    for _, cam, view in views:
+    for _, _cam, view in views:
         for a in view.load_annotations()["annotations"]:
             if a.get("category_id") != COCO_CATEGORY_ANOMALY:
                 continue
@@ -79,8 +78,10 @@ def main() -> int:
         print(f"SKIP: {already_split} instances already carry type {DOT_TYPE} — already applied")
         return 0
     if in_band:
-        print(f"ABORT: {len(in_band)} instances fall inside the supposedly empty band "
-              f"{EMPTY_BAND}; the area separation no longer holds:")
+        print(
+            f"ABORT: {len(in_band)} instances fall inside the supposedly empty band "
+            f"{EMPTY_BAND}; the area separation no longer holds:"
+        )
         for item in in_band[:10]:
             print(f"  - {item}")
         return 1
@@ -115,8 +116,10 @@ def main() -> int:
             path.write_text(json.dumps(ann))
 
     multi = [k for k, c in per_frame.items() if c["stripe"] > 1]
-    print(f"\ntype {DOT_TYPE} (dots): {totals['dots']}   type {STRIPE_TYPE} (stripe): "
-          f"{totals['stripe']}")
+    print(
+        f"\ntype {DOT_TYPE} (dots): {totals['dots']}   type {STRIPE_TYPE} (stripe): "
+        f"{totals['stripe']}"
+    )
     print(f"frames with more than one stripe instance: {len(multi)} (expected 0)")
     print("applied" if args.apply else "dry run — rerun with --apply")
     return 0
