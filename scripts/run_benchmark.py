@@ -17,6 +17,13 @@ together see every defect and the ceiling is a real 1.000.
 
 Checkpoints and results land under ``outputs/runs/{method}/{split}/{protocol}/{unit}/``.
 Re-running reuses a checkpoint that is already there unless ``--refit`` is passed.
+
+Every ``result.json`` also carries training time and per-device inference latency:
+training time is measured whenever a checkpoint is actually fit (and persisted in the
+checkpoint itself, so a later run that reuses it still reports it); inference latency is
+measured separately after evaluation, once per available device (CUDA and CPU), by
+reloading the checkpoint on each — pass ``--no-time-inference`` to skip that and save the
+reload cost.
 """
 
 from __future__ import annotations
@@ -42,6 +49,81 @@ ORACLE_PASSAGE_CEILING = {"camera_0": 0.975, "camera_1": 0.950, "camera_2": 0.97
 #: With all three cameras every NOK test passage has visible evidence somewhere, so unlike
 #: the per-camera ceilings above this one is not reduced by anything in the data.
 FUSED_PASSAGE_CEILING = 1.000
+
+#: Frames timed per device for the inference-time report. Small on purpose — this measures
+#: latency, not throughput, and reloading a checkpoint per device is already the expensive
+#: part of the measurement.
+TIMING_FRAMES = 16
+
+
+def measure_inference_timing(
+    cls, path: Path, frames: list, *, with_maps: bool, n_frames: int = TIMING_FRAMES
+) -> dict[str, float]:
+    """Mean seconds/frame on every available device, by reloading the checkpoint each time.
+
+    A method's own checkpoint already carries everything :meth:`Method.load` needs, so this
+    costs one extra load per device rather than a second training run.
+    """
+    import torch
+
+    devices = ["cuda", "cpu"] if torch.cuda.is_available() else ["cpu"]
+    sample = frames[: n_frames + 1]
+    timing = {}
+    for device in devices:
+        method = cls.load(path, device=device)
+        timing[device] = method.benchmark_inference(sample, with_maps=with_maps, n_frames=n_frames)
+    return timing
+
+
+def measure_fused_inference_timing(
+    cls,
+    camera_paths: dict[str, Path],
+    calibration,
+    frames_by_camera: dict[str, list],
+    *,
+    with_maps: bool,
+    n_frames: int = TIMING_FRAMES,
+) -> dict[str, float]:
+    """Same idea as :func:`measure_inference_timing`, for the fused 3-camera predictor."""
+    import time
+
+    import torch
+
+    from conveyorad.methods.fusion import FusedPredictor
+
+    devices = ["cuda", "cpu"] if torch.cuda.is_available() else ["cpu"]
+    timing = {}
+    for device in devices:
+        methods = {camera: cls.load(path, device=device) for camera, path in camera_paths.items()}
+        predictor = FusedPredictor(
+            predictors={
+                camera: (lambda f, m=method: m.predict([f], with_maps=with_maps)[0])
+                for camera, method in methods.items()
+            },
+            calibration=calibration,
+        )
+        # Round-robin across cameras so the sample looks like a real passage stream rather
+        # than n_frames of a single camera's model.
+        sample = []
+        per_camera = n_frames // len(CAMERAS) + 1
+        for i in range(per_camera):
+            for camera in CAMERAS:
+                pool = frames_by_camera[camera]
+                if i < len(pool):
+                    sample.append(pool[i])
+        sample = sample[: n_frames + 1] or sample[:1]
+        for frame in sample[:1]:
+            predictor(frame)
+        timed = sample[1:] or sample[:1]
+        if device == "cuda":
+            torch.cuda.synchronize()
+        started = time.time()
+        for frame in timed:
+            predictor(frame)
+        if device == "cuda":
+            torch.cuda.synchronize()
+        timing[device] = (time.time() - started) / len(timed)
+    return timing
 
 
 def parse_overrides(pairs: list[str]) -> dict:
@@ -71,7 +153,8 @@ def fit_or_load(cls, config_kwargs, *, frames, val_frames, path: Path, refit: bo
     print(f"  fitting on {len(frames)} frames")
     started = time.time()
     method.fit(frames, val_frames=val_frames or None)
-    print(f"  fitted in {time.time() - started:.1f}s")
+    method.train_seconds = time.time() - started
+    print(f"  fitted in {method.train_seconds:.1f}s")
     method.save(path)
     return method
 
@@ -117,6 +200,15 @@ def run(args) -> int:
                 cameras=[camera],
                 pooling=args.pooling,
             )
+            result.train_seconds = methods[camera].train_seconds
+            if not args.no_time_inference:
+                sample = train_frames(split, args.partition, camera, args.phase)
+                result.inference_seconds_per_frame = measure_inference_timing(
+                    cls,
+                    root / "per-camera" / camera / "model.pt",
+                    sample,
+                    with_maps=not args.no_maps,
+                )
             out_dir = root / "per-camera" / camera
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / "result.json").write_text(result.to_json())
@@ -176,6 +268,15 @@ def run(args) -> int:
             partition=args.partition,
             pooling=args.pooling,
         )
+        result.train_seconds = {c: methods[c].train_seconds for c in CAMERAS}
+        if not args.no_time_inference:
+            result.inference_seconds_per_frame = measure_fused_inference_timing(
+                cls,
+                {c: root / "per-camera" / c / "model.pt" for c in CAMERAS},
+                calibration,
+                {c: train_frames(split, args.partition, c, args.phase) for c in CAMERAS},
+                with_maps=not args.no_maps,
+            )
         out_dir = root / "fused"
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "result.json").write_text(result.to_json())
@@ -209,6 +310,11 @@ def run(args) -> int:
             partition=args.partition,
             pooling=args.pooling,
         )
+        result.train_seconds = method.train_seconds
+        if not args.no_time_inference:
+            result.inference_seconds_per_frame = measure_inference_timing(
+                cls, root / "joint" / "model.pt", ordered, with_maps=not args.no_maps
+            )
         out_dir = root / "joint"
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "result.json").write_text(result.to_json())
@@ -281,6 +387,11 @@ def main() -> int:
     parser.add_argument("--cache-dir", default=None, help="'' disables the preprocessing cache")
     parser.add_argument("--refit", action="store_true", help="ignore an existing checkpoint")
     parser.add_argument("--no-maps", action="store_true", help="image level only, much faster")
+    parser.add_argument(
+        "--no-time-inference",
+        action="store_true",
+        help="skip the per-device inference-latency benchmark (reloads checkpoints, adds time)",
+    )
     parser.add_argument(
         "--set", action="append", default=[], metavar="KEY=VALUE", help="method config override"
     )

@@ -65,6 +65,11 @@ class Method(ABC):
         self.config = config or self.config_class()
         self.crop: Crop | None = None
         self._device = None
+        #: Wall-clock seconds :meth:`fit` took, set by the caller — not measured here
+        #: because ``fit`` is abstract and a subclass has no reason to time itself.
+        #: Persisted through :meth:`save`/:meth:`load` so a reused checkpoint still reports
+        #: the training time that produced it.
+        self.train_seconds: float | None = None
 
     # -- geometry ---------------------------------------------------------------
 
@@ -178,6 +183,41 @@ class Method(ABC):
         """A :class:`~conveyorad.evaluate.Predictor` over ``frames``, batched."""
         return SequentialBatchPredictor(self, frames, with_maps=with_maps)
 
+    def benchmark_inference(
+        self,
+        frames: Sequence[Frame],
+        *,
+        with_maps: bool = True,
+        n_frames: int = 32,
+        n_warmup: int = 1,
+    ) -> float:
+        """Mean wall-clock seconds of :meth:`predict` per frame, on ``self.device``.
+
+        One frame at a time, matching how the harness itself calls a method through
+        :class:`SequentialBatchPredictor` — a batched throughput number would understate the
+        per-frame latency a line actually sees. ``n_warmup`` frames run first and are
+        discarded, since the first call on a fresh device pays for kernel selection / CUDA
+        context setup that a real deployment only pays once.
+        """
+        import time
+
+        import torch
+
+        sample = list(frames[: max(n_frames, n_warmup)])
+        if not sample:
+            raise ValueError("benchmark_inference needs at least one frame")
+        for frame in sample[:n_warmup]:
+            self.predict([frame], with_maps=with_maps)
+        timed = sample[n_warmup : n_warmup + n_frames] or sample[:1]
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+        started = time.time()
+        for frame in timed:
+            self.predict([frame], with_maps=with_maps)
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+        return (time.time() - started) / len(timed)
+
     # -- torch plumbing, overridable --------------------------------------------
 
     #: Modules that are frozen pretrained backbones, rebuilt identically by ``__init__``.
@@ -218,6 +258,7 @@ class Method(ABC):
                 "method": self.name,
                 "config": self.config.as_dict(),
                 "crop": self.crop.as_dict() if self.crop is not None else None,
+                "train_seconds": self.train_seconds,
                 "modules": {
                     k: v.state_dict()
                     for k, v in self.modules().items()
@@ -238,6 +279,7 @@ class Method(ABC):
             config_doc["device"] = device
         method = cls(cls.config_class.from_dict(config_doc))
         method.crop = Crop.from_dict(doc["crop"]) if doc["crop"] is not None else None
+        method.train_seconds = doc.get("train_seconds")
         method.load_state(doc.get("state", {}))
         modules = method.modules()
         for key, sd in doc.get("modules", {}).items():

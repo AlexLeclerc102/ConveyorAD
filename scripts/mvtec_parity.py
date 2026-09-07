@@ -23,6 +23,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -115,7 +117,9 @@ def mvtec_frames(root: Path, category: str, partition: str) -> list[tuple[Frame,
     return frames
 
 
-def run_category(cls, kwargs, root: Path, category: str, *, with_maps: bool) -> dict:
+def run_category(
+    cls, kwargs, root: Path, category: str, *, with_maps: bool, time_inference: bool = True
+) -> dict:
     from PIL import Image
 
     train = [f for f, _ in mvtec_frames(root, category, "train")]
@@ -123,7 +127,22 @@ def run_category(cls, kwargs, root: Path, category: str, *, with_maps: bool) -> 
 
     method = cls(cls.config_class(**kwargs))
     print(f"  fitting on {len(train)} normal images")
+    started = time.time()
     method.fit(train)
+    method.train_seconds = time.time() - started
+    print(f"  fitted in {method.train_seconds:.1f}s")
+
+    inference_seconds_per_frame: dict[str, float] = {}
+    if time_inference:
+        from run_benchmark import TIMING_FRAMES, measure_inference_timing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "model.pt"
+            method.save(checkpoint)
+            timing_sample = [f for f, _ in test[: TIMING_FRAMES + 1]]
+            inference_seconds_per_frame = measure_inference_timing(
+                cls, checkpoint, timing_sample, with_maps=with_maps
+            )
 
     scores, labels = [], []
     pixels = PixelAccumulator()
@@ -149,6 +168,8 @@ def run_category(cls, kwargs, root: Path, category: str, *, with_maps: bool) -> 
         "n_test": len(test),
         "image_auroc": roc_auc(scores, labels),
         "image_ap": average_precision(scores, labels),
+        "train_seconds": method.train_seconds,
+        "inference_seconds_per_frame": inference_seconds_per_frame,
     }
     if with_maps and pixels.n_positive:
         metrics = pixels.compute()
@@ -164,6 +185,9 @@ def main() -> int:
     parser.add_argument("--categories", nargs="+", default=["bottle", "cable"])
     parser.add_argument("--device", default="auto")
     parser.add_argument("--no-maps", action="store_true")
+    parser.add_argument(
+        "--no-time-inference", action="store_true", help="skip the per-device latency benchmark"
+    )
     parser.add_argument("--out", default=None, help="write the full comparison here")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     args = parser.parse_args()
@@ -184,7 +208,14 @@ def main() -> int:
     rows = []
     for category in args.categories:
         print(f"[{category}]")
-        row = run_category(cls, kwargs, root, category, with_maps=not args.no_maps)
+        row = run_category(
+            cls,
+            kwargs,
+            root,
+            category,
+            with_maps=not args.no_maps,
+            time_inference=not args.no_time_inference,
+        )
         row["published"] = published.get(category)
         rows.append(row)
         print(f"  image AUROC {row['image_auroc']:.4f}", end="")
@@ -194,6 +225,14 @@ def main() -> int:
             print(f"  published {row['published']:.4f}  delta {delta:+.4f}  {verdict}")
         else:
             print("  (no published per-class number on disk)")
+        print(f"  train {row['train_seconds']:.1f}s", end="")
+        if row["inference_seconds_per_frame"]:
+            infer = ", ".join(
+                f"{d} {s * 1000:.1f} ms/frame" for d, s in row["inference_seconds_per_frame"].items()
+            )
+            print(f"  inference {infer}")
+        else:
+            print()
 
     ours = float(np.mean([r["image_auroc"] for r in rows]))
     print(f"\nmean image AUROC over {len(rows)} categories: {ours:.4f}")

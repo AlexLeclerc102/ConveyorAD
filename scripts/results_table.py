@@ -86,6 +86,46 @@ def per_camera_table(runs: dict) -> str:
     return "\n".join(lines)
 
 
+def timing_table(runs: dict, protocol: str) -> str:
+    """Training time and per-device inference latency, one row per method.
+
+    Training time is a mean over per-camera runs (or a dict-valued fused entry, also
+    averaged) so the row lines up with the headline table's "mean of 3"; inference latency
+    is reported per device since it does not average across cameras — a device is either
+    available on the box or it isn't.
+    """
+    lines = [
+        "| Method | train time | inference (GPU) | inference (CPU) |",
+        "|---|---:|---:|---:|",
+    ]
+    any_row = False
+    for method, protocols in sorted(runs.items()):
+        results = protocols.get(protocol)
+        if not results:
+            continue
+        train_values = []
+        infer: dict[str, list[float]] = {}
+        for r in results.values():
+            train = r.get("train_seconds")
+            if isinstance(train, dict):
+                train_values.extend(v for v in train.values() if v is not None)
+            elif train is not None:
+                train_values.append(train)
+            for device, seconds in (r.get("inference_seconds_per_frame") or {}).items():
+                infer.setdefault(device, []).append(seconds)
+        if not train_values and not infer:
+            continue
+        any_row = True
+        train_str = f"{sum(train_values) / len(train_values):.1f}s" if train_values else "–"
+
+        def infer_str(device: str) -> str:
+            values = infer.get(device)
+            return f"{sum(values) / len(values) * 1000:.1f} ms" if values else "–"
+
+        lines.append(f"| {method} | {train_str} | {infer_str('cuda')} | {infer_str('cpu')} |")
+    return "\n".join(lines) if any_row else ""
+
+
 def condition_table(runs: dict, protocol: str) -> str:
     """Frame AUROC per condition — the breakdown the dataset exists to produce."""
     conditions: list[str] = []
@@ -140,6 +180,10 @@ def main() -> int:
             continue
         print(f"\n### {args.split} — Phase 1, {protocol}\n")
         print(headline_table(runs, protocol))
+        timing = timing_table(runs, protocol)
+        if timing:
+            print("\n**Training time and inference latency**\n")
+            print(timing)
         conditions = condition_table(runs, protocol)
         if conditions:
             print("\n**Frame AUROC per condition**\n")

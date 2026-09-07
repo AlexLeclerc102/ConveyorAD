@@ -156,6 +156,15 @@ class EvalResult:
     skipped: dict[str, list[str]] = field(default_factory=dict)
     pooling: str = DEFAULT_POOLING
     exclude_unseen_defects: bool = False
+    #: Wall-clock seconds :meth:`~conveyorad.methods.base.Method.fit` took to produce the
+    #: checkpoint(s) behind this result. A single float for one model (``joint``, or one
+    #: camera of ``per-camera``); a ``{camera: seconds}`` dict for ``fused``, which trains
+    #: three. ``None`` if not measured (e.g. training-free methods, or an older run).
+    train_seconds: float | dict[str, float] | None = None
+    #: Mean seconds of inference per frame, keyed by the device it was measured on (e.g.
+    #: ``{"cuda": ..., "cpu": ...}``) — set by ``run_benchmark.py`` after evaluation, not by
+    #: the harness itself, since it requires reloading the checkpoint per device.
+    inference_seconds_per_frame: dict[str, float] = field(default_factory=dict)
 
     # -- convenience ------------------------------------------------------------
 
@@ -181,6 +190,8 @@ class EvalResult:
             "n_frames": self.n_frames,
             "pooling": self.pooling,
             "exclude_unseen_defects": self.exclude_unseen_defects,
+            "train_seconds": self.train_seconds,
+            "inference_seconds_per_frame": self.inference_seconds_per_frame,
             "headline": self.headline,
             "frame": units(self.frame),
             "frame_by_condition": units(self.frame_by_condition),
@@ -209,6 +220,22 @@ class EvalResult:
             + (", unseen-defect frames excluded" if self.exclude_unseen_defects else "")
             + ".",
             "",
+        ]
+        if self.train_seconds is not None or self.inference_seconds_per_frame:
+            if isinstance(self.train_seconds, dict):
+                train_str = ", ".join(f"{c} {t:.1f}s" for c, t in self.train_seconds.items())
+            elif self.train_seconds is not None:
+                train_str = f"{self.train_seconds:.1f}s"
+            else:
+                train_str = "–"
+            infer_str = (
+                ", ".join(
+                    f"{d} {s * 1000:.1f} ms/frame" for d, s in self.inference_seconds_per_frame.items()
+                )
+                or "–"
+            )
+            lines += [f"Training time: {train_str}. Inference: {infer_str}.", ""]
+        lines += [
             "| Unit | n normal | n anomalous | AUROC | AP |",
             "|---|---:|---:|---:|---:|",
         ]
