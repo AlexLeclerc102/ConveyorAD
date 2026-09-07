@@ -833,40 +833,82 @@ its image score, unless `--set score_source=seg` is used.
 input distribution, so a Phase 1 checkpoint cannot be reused for Phase 2;
 `run_benchmark.py --phase 2` says so rather than producing a misleading number.
 
-### First results — PatchCore, `one_class_nominal`, Phase 1
+### First results — `one_class_nominal`, Phase 1
 
-PatchCore is training-free, so it is the first method with real numbers; the other three
-are implemented and tested but await a GPU. Fitting takes 40-70 s per camera on CPU.
+All four reference methods now have Phase 1 results, one model per camera. PatchCore is
+training-free (40-70 s per camera on CPU); the other three trained on GPU. `fused` and
+`joint` protocol runs exist so far only for PatchCore — see the caveat below the table.
 
-| protocol | frame AUROC | pixel AUROC | PRO | passage AUROC | passage ceiling |
-|---|---:|---:|---:|---:|---:|
-| per-camera, camera_0 | 0.798 | 0.905 | 0.638 | 0.920 | 0.975 |
-| per-camera, camera_1 | 0.776 | 0.813 | 0.435 | 1.000 † | 0.950 |
-| per-camera, camera_2 | 0.602 | 0.880 | 0.570 | 0.500 | 0.975 |
-| per-camera, mean | 0.725 | 0.866 | 0.548 | 0.807 | 0.967 |
-| **fused (3 cameras)** | 0.689 | 0.850 | 0.585 | 0.800 (0.890 with `mean` pooling) | **1.000** |
+| Method | frame AUROC | pixel AUROC | PRO | passage AUROC |
+|---|---:|---:|---:|---:|
+| **Dinomaly** | **0.813** | **0.942** | **0.755** | **0.910** |
+| EfficientAD | 0.745 | 0.882 | 0.622 | 0.740 |
+| PatchCore | 0.725 | 0.866 | 0.548 | 0.807 |
+| SuperSimpleNet | 0.733 | 0.804 | 0.453 | 0.710 |
 
-† Above the ceiling, and not by detecting the defect — see the §8 caveat.
+Mean of the three per-camera runs. Dinomaly leads on every headline metric, by a wide
+margin on PRO and passage AUROC in particular — its DINOv2 features generalise across
+camera views better than a frozen WideResNet or a from-scratch student network does.
 
 Frame AUROC per condition, per-camera mean:
 
-| `closed_shutter` | `half_closed_shutter` | `inc_speed` | `nominal` | `with_background_objects` |
-|---:|---:|---:|---:|---:|
-| 0.797 | 0.503 | 0.956 | 0.695 | 0.821 |
+| Method | `closed_shutter` | `half_closed_shutter` | `inc_speed` | `nominal` | `with_background_objects` |
+|---|---:|---:|---:|---:|---:|
+| Dinomaly | 0.966 | 0.541 | 0.983 | 0.774 | 0.880 |
+| EfficientAD | 0.776 | 0.470 | 0.914 | 0.755 | 0.756 |
+| PatchCore | 0.797 | 0.503 | 0.956 | 0.695 | 0.821 |
+| SuperSimpleNet | 0.899 | 0.791 | 0.978 | 0.754 | 0.769 |
 
-Three things this first row already says about the benchmark:
+`half_closed_shutter` is the outlier: every method drops toward chance there (no split has
+OK passages under that condition — see §7.4), except SuperSimpleNet, whose synthetic
+anomaly training makes it markedly more robust to the lighting drop (0.791 vs 0.47-0.54 for
+the other three) even though it trails on every other metric.
 
-* **The conditions separate methods, which is the point of the dataset.** `inc_speed`
-  is nearly solved at 0.956 while `half_closed_shutter` sits at chance (0.503). A single
-  mean over the test set would have reported neither.
-* **Naive multi-view fusion does not help yet.** Equal-weight score fusion reaches 0.890 at
-  best, below camera_0 alone (0.920) — `max` pooling across cameras propagates camera_2's
-  false positives, and camera_2 is at chance on its own. Fusion buys robustness against an
-  unlucky camera choice (0.890 vs 0.830 for a random pick) but is dominated by its weakest
-  member. Recovering the gap to 1.000 needs weighted or feature-level fusion, not pooling —
-  which is the Phase 5 contribution of §7.4, now with a measured baseline to beat.
-* **Pooling choice matters most where the method is weakest.** On camera_2 the passage
-  AUROC rises monotonically from `max` 0.500 to `top5` 0.530 to `mean` 0.570, the
+Per camera, against the oracle ceiling of §8:
+
+| Method | camera | frame AUROC | pixel AUROC | PRO | passage AUROC | ceiling |
+|---|---|---:|---:|---:|---:|---:|
+| Dinomaly | camera_0 | 0.826 | 0.953 | 0.784 | 0.910 | 0.975 |
+| Dinomaly | camera_1 | 0.774 | 0.907 | 0.637 | 0.970 | 0.950 |
+| Dinomaly | camera_2 | 0.839 | 0.966 | 0.844 | 0.850 | 0.975 |
+| EfficientAD | camera_0 | 0.806 | 0.919 | 0.750 | 0.790 | 0.975 |
+| EfficientAD | camera_1 | 0.750 | 0.826 | 0.428 | 0.950 | 0.950 |
+| EfficientAD | camera_2 | 0.679 | 0.901 | 0.688 | 0.480 | 0.975 |
+| PatchCore | camera_0 | 0.798 | 0.905 | 0.638 | 0.920 | 0.975 |
+| PatchCore | camera_1 | 0.776 | 0.813 | 0.435 | 1.000 † | 0.950 |
+| PatchCore | camera_2 | 0.602 | 0.880 | 0.570 | 0.500 | 0.975 |
+| SuperSimpleNet | camera_0 | 0.781 | 0.843 | 0.542 | 0.740 | 0.975 |
+| SuperSimpleNet | camera_1 | 0.738 | 0.748 | 0.353 | 0.720 | 0.950 |
+| SuperSimpleNet | camera_2 | 0.682 | 0.822 | 0.463 | 0.670 | 0.975 |
+
+† Above the ceiling, and not by detecting the defect — see the §8 caveat.
+
+PatchCore's fused (3-camera score pooling) run: frame AUROC 0.689, pixel AUROC 0.850, PRO
+0.585, passage AUROC 0.800 (0.890 with `mean` pooling instead of `max`), against a fused
+ceiling of **1.000**. The other three methods have not been run in `fused`/`joint` protocol
+yet — `scripts/run_benchmark.py --protocol fused` reuses the same per-camera checkpoints.
+
+Four things this first cross-method table already says about the benchmark:
+
+* **The conditions separate methods, which is the point of the dataset.** Every method's
+  `inc_speed` score sits near-solved (0.91-0.98) while `half_closed_shutter` sits at or near
+  chance for three of the four (0.47-0.54). A single mean over the test set would have
+  reported neither, and would have hidden SuperSimpleNet's one clear advantage.
+* **No method wins everywhere.** Dinomaly leads every headline metric and three of five
+  conditions, but SuperSimpleNet beats it on `half_closed_shutter` by 0.25 AUROC, and
+  PatchCore's camera_1 passage AUROC (1.000, but see the ceiling caveat) beats Dinomaly's
+  camera_1 (0.970) on paper. A leaderboard that reports only the headline mean would miss
+  both.
+* **Naive multi-view fusion does not help yet, at least for PatchCore.** Equal-weight score
+  fusion reaches 0.890 at best, below camera_0 alone (0.920) — `max` pooling across cameras
+  propagates camera_2's false positives, and camera_2 is at chance on its own. Fusion buys
+  robustness against an unlucky camera choice (0.890 vs 0.830 for a random pick) but is
+  dominated by its weakest member. Recovering the gap to 1.000 needs weighted or
+  feature-level fusion, not pooling — which is the Phase 5 contribution of §7.4, now with a
+  measured baseline to beat. Whether the same holds for the other three methods is open
+  until they are run in `fused`/`joint` protocol.
+* **Pooling choice matters most where the method is weakest.** For PatchCore on camera_2 the
+  passage AUROC rises monotonically from `max` 0.500 to `top5` 0.530 to `mean` 0.570, the
   single-frame-false-positive regime §8 warns about; on camera_0 all three agree at 0.920.
 
 ### Looking at what failed — `app/results_explorer.py`
