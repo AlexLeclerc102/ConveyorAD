@@ -1025,6 +1025,35 @@ from the layout whether the OK *test* passages are the same physical connectors 
 *training* ones. The small held-out gap above (val 1.688 vs test 1.720, against +0.092 for
 part 7) suggests they are similar, which is what makes the OK side familiar.
 
+### MVTec AD parity check
+
+`tests/test_methods_parity.py` matches tensors against the reference modules, which catches
+a wrong layer or constant but not a wrong *training* setup — a schedule stepped per epoch
+instead of per iteration produces correct tensors and a bad model. `scripts/mvtec_parity.py`
+closes that gap: it trains each method on all 15 MVTec AD categories (Phase 2 — MVTec ships
+no object mask and its objects already fill the frame, so the ConveyorAD crop does not
+apply) and compares mean image AUROC to the number each paper publishes for that method.
+Run 2026-09-09; results in `outputs/mvtec_parity/{method}.json`. No per-category reference
+file was found on disk for any of the four methods here, so parity is checked at the mean
+level only, not per class:
+
+| Method | mean image AUROC (ours) | published mean | delta | train wall-time (15 categories) |
+|---|---:|---:|---:|---:|
+| PatchCore | 0.9859 | 0.9910 | -0.0051 | 2h26m |
+| EfficientAD | 0.9866 | 0.9900 | -0.0034 | 4h01m |
+| SuperSimpleNet | 0.9772 | 0.9830 | -0.0058 | 3h55m |
+| **Dinomaly** | **0.9970** | 0.9960 | **+0.0010** | 24h52m |
+
+Dinomaly matches (and slightly beats) its published mean; the other three sit within
+~0.5-0.6 points under. Weakest categories: PatchCore on `toothbrush` (0.9083 image AUROC),
+Dinomaly on `transistor` (its hardest category on both localisation metrics — pixel AUROC
+0.9495, PRO 0.815).
+
+```bash
+uv run python scripts/mvtec_parity.py --method dinomaly --mvtec-root <path> \
+    --out outputs/mvtec_parity/dinomaly.json
+```
+
 ### Deliberate deviations from the reference implementations
 
 * **EfficientAD's teacher weights are the published ones.** The PDN teachers are distilled
