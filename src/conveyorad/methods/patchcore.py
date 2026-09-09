@@ -187,7 +187,8 @@ class PatchCore(Method):
         collected: list[torch.Tensor] = []
         for start in range(0, len(frames), cfg.batch_size):
             chunk = frames[start : start + cfg.batch_size]
-            images = np.stack([pre.image(f, pre.object_mask(f)) for f in chunk])
+            masks = [pre.object_mask(f) if pre.crop is not None else None for f in chunk]
+            images = np.stack([pre.image(f, m) for f, m in zip(chunk, masks)])
             with torch.no_grad():
                 embedded = self._embed(normalize(images).to(self.device))
             collected.append(embedded.reshape(-1, embedded.shape[-1]).cpu())

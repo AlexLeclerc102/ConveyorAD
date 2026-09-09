@@ -220,8 +220,10 @@ class FrameDataset:
         import torch
 
         frame = self.frames[i]
-        needs_mask = self.pre.crop is not None or self.with_masks
-        obj = self.pre.object_mask(frame) if needs_mask else None
+        # ``obj`` only feeds ``Preprocessor.image``/``mask`` via ``Crop.apply``, which both
+        # skip it when ``crop`` is None (Phase 2) — so it's pointless (and, on a dataset
+        # with no object mask on disk, an outright crash) to load it outside Phase 1.
+        obj = self.pre.object_mask(frame) if self.pre.crop is not None else None
         image = self.pre.image(frame, obj)
 
         item: dict = {"index": i}

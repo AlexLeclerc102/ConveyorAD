@@ -420,18 +420,28 @@ class SuperSimpleNet(Method):
 
         self.adaptor.train()
         self.discriminator.train()
+        # Mixed precision: the discriminator's dec_head convolves a 1537-channel map at
+        # 2x the backbone grid (64x64 for a 256px input, doubled again by the generator's
+        # batch duplication) -- full precision peaks at ~14.6 GiB per step at the default
+        # batch size, OOMing a 16 GiB card. Halving activation memory here is what lets the
+        # default batch size run at all, and is close to free on top of that.
+        amp_enabled = self.device.type == "cuda"
+        scaler = torch.amp.GradScaler(self.device.type, enabled=amp_enabled)
         for epoch in range(cfg.epochs):
             running = 0.0
             for batch in loader:
                 images = batch["image"].to(self.device)
                 masks = batch["mask"].unsqueeze(1).to(self.device)
                 labels = batch["label"].to(self.device)
-                loss = self._training_step(images, masks, labels)
                 optimizer.zero_grad(set_to_none=True)
-                loss.backward()
+                with torch.autocast(device_type=self.device.type, enabled=amp_enabled):
+                    loss = self._training_step(images, masks, labels)
+                scaler.scale(loss).backward()
                 if cfg.clip_grad or cfg.supervised:
+                    scaler.unscale_(optimizer)
                     nn.utils.clip_grad_norm_(self.discriminator.parameters(), 1.0)
-                optimizer.step()
+                scaler.step(optimizer)
+                scaler.update()
                 running += float(loss.detach())
             scheduler.step()
             if cfg.epochs >= 10 and epoch % max(1, cfg.epochs // 10) == 0:
@@ -464,19 +474,30 @@ class SuperSimpleNet(Method):
             seg_features=noised_adapted, cls_features=noised_features
         )
 
-        seg_focal = focal_loss(torch.sigmoid(anomaly_map), mask, reduction="none")
-        seg_l1 = truncated_l1(anomaly_map, mask)
+        # sigmoid+BCE (inside focal_loss) is on autocast's unsafe list -- fp16 there is
+        # numerically unreliable, not just slower -- so this part always runs at full
+        # precision regardless of the ambient autocast context.
+        with torch.autocast(device_type=anomaly_map.device.type, enabled=False):
+            anomaly_map, mask, score, labels = (
+                anomaly_map.float(),
+                mask.float(),
+                score.float(),
+                labels.float(),
+            )
+            seg_focal = focal_loss(torch.sigmoid(anomaly_map), mask, reduction="none")
+            seg_l1 = truncated_l1(anomaly_map, mask)
 
-        # The two halves are averaged separately: a mask is overwhelmingly background, so a
-        # single mean over all pixels would make the anomalous term numerically invisible.
-        anomalous = seg_l1[mask > 0]
-        normal = seg_l1[mask == 0]
-        loss = seg_focal.mean()
-        if anomalous.numel():
-            loss = loss + anomalous.mean()
-        if normal.numel():
-            loss = loss + normal.mean()
-        return loss + focal_loss(torch.sigmoid(score), labels)
+            # The two halves are averaged separately: a mask is overwhelmingly background,
+            # so a single mean over all pixels would make the anomalous term numerically
+            # invisible.
+            anomalous = seg_l1[mask > 0]
+            normal = seg_l1[mask == 0]
+            loss = seg_focal.mean()
+            if anomalous.numel():
+                loss = loss + anomalous.mean()
+            if normal.numel():
+                loss = loss + normal.mean()
+            return loss + focal_loss(torch.sigmoid(score), labels)
 
     # -- inference --------------------------------------------------------------
 
