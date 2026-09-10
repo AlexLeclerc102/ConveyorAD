@@ -89,6 +89,40 @@ def _downscale(array: np.ndarray, size: int, *, mask: bool = False) -> np.ndarra
     return out > 0 if mask else out
 
 
+def strict_masks(frame, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(defect, object)`` masks for ``frame``, resampled to ``shape``, **undilated**.
+
+    The dump's own masks are area-averaged and kept on *any* overlap, which grows a defect
+    by up to one output pixel — measured at 1.6x the dots' true share of the object on part
+    8. That is invisible to a rank over thousands of object pixels and decisive for anything
+    counting a small set of hot pixels, so every analysis that asks "is the defect in this
+    set" reloads the native masks through here and keeps an output pixel only when the
+    defect covers at least half of it.
+
+    Returns ``None`` when the frame has no defect mask, or when the resampled defect and
+    the object do not overlap.
+    """
+    from PIL import Image
+
+    from conveyorad.methods.crop import load_object_mask
+
+    if frame.anomaly_mask is None:
+        return None
+
+    def box(arr: np.ndarray) -> np.ndarray:
+        img = Image.fromarray(np.asarray(arr, dtype=np.float32))
+        return np.asarray(img.resize((shape[1], shape[0]), Image.BOX), dtype=np.float32)
+
+    truth = np.asarray(Image.open(frame.anomaly_mask)) > 0
+    if truth.ndim == 3:
+        truth = truth.any(-1)
+    inside = box(load_object_mask(frame)) > 0
+    positives = (box(truth) >= 0.5) & inside
+    if not positives.any() or not (inside & ~positives).any():
+        return None
+    return positives, inside
+
+
 def map_diagnostics(
     amap: np.ndarray, truth: np.ndarray | None, valid: np.ndarray | None = None
 ) -> dict:

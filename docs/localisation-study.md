@@ -200,14 +200,98 @@ Two display bugs worth remembering, because both made the picture lie:
 On the branch: `top1_video.py` shows *only* the top 1% of map pixels, the set Dinomaly's
 score averages — about 41 of 4068 object pixels.
 
+## 9. The terminal slot is inside the top 1 % and worth nothing there — POSITIVE, and it replaces open question 1
+
+**2026-09-10**, `scripts/topk_coverage.py`, offline from the dumps. Open question 1 asked
+whether the top-1 % set — the pixels Dinomaly's score averages — ever contains a
+`broken_terminal_slot`, on the theory that if it never did, the class's poor frame AUROC
+(0.701) would have a complete explanation. **It does contain it, often, and the theory is
+wrong.** Share of frames whose best slot pixel is inside the top 1 % of the object,
+`one_class_nominal`:
+
+| method | image score | camera_0 | camera_1 | camera_2 |
+|---|---|---:|---:|---:|
+| Dinomaly | mean of the hottest 1 % | **0.422** | 0.169 | **0.594** |
+| EfficientAD | max | 0.228 | 0.000 | 0.276 |
+| PatchCore | max, masked | 0.056 | 0.008 | 0.071 |
+| SuperSimpleNet | a `cls` head | 0.122 | 0.013 | 0.059 |
+
+Only Dinomaly's score *is* a top-1 % mean, so it is the row the question was about, and its
+set contains the slot in 42-59 % of frames on two of three cameras. `one_class_all_conditions`
+replicates at 0.489 / 0.225 / 0.618. **It is not one passage**: on camera_0 and camera_2 all
+eight slot passages have a non-zero rate (0.16-0.76), across `nominal`, `half_closed_shutter`
+and `with_background_objects` alike.
+
+**What is true instead is a question of weight.** ``dscore`` deletes the defect pixels and
+refills the set from the next-hottest object pixels — what the frame would have scored had
+the defect been invisible — and expresses it as a share of that run's mean
+defective-minus-clean frame score, the separation frame AUROC is built from:
+
+| defect class | Dinomaly cam_0 | cam_1 | cam_2 |
+|---|---:|---:|---:|
+| `ink_mark` | 55.0 % | 2.0 % | 48.7 % |
+| `missing_screw` | 14.4 % | 15.5 % | 26.7 % |
+| `broken_terminal_slot` | **1.1 %** | **0.4 %** | **2.4 %** |
+
+The slot supplies 1-2 % of the signal the score separates on, in the method that localises it
+best, while sitting inside the set that produces that score.
+
+**The mechanism, in one frame.** Medians over the frames where the slot is in the set,
+Dinomaly / camera_0, k = 42 pixels:
+
+| | defect px in set | set spans | defect px sit at |
+|---|---:|---|---:|
+| `broken_terminal_slot` | 4 / 42 | 0.141 - 0.166 | 0.148 |
+| `missing_screw` | 8 / 42 | 0.171 - 0.202 | 0.185 |
+| `ink_mark` | 16 / 42 | 0.225 - 0.296 | 0.260 |
+
+A mean over k pixels moves by roughly `(pixels in set / k) x (height above the pixels that
+replace them)`, and for the slot **both factors are small at once**: 4 pixels of 42, sitting
+0.007 above a cut of 0.141 — *below the set's own mean of 0.151*. That product is
+`4 x 0.007 / 42 = 0.0005`, which is the measured raw `dscore` exactly. The ink dots put four
+times as many pixels in and place them above their set's mean.
+
+So **the slot is admitted to the top 1 %, not promoted within it.** The third column says
+why: for the slot that set is a *plateau*, ~42 pixels spanning 0.141-0.166, which is the
+ordinary hot structure of §5 — the end screws — that the slot merely joins at the bottom.
+For the ink dots the same set spans 0.225-0.296 and the defect owns its top.
+
+**This also dissolves the apparent contradiction with the 0.90 pixel AUROC.** That is a rank
+over all ~4 200 object pixels, where clearing the cold 99 % is easy. Inside the top 1 % the
+slot ranks *below average*. A rank over the whole object and a mean over the hot tail are
+different questions and only the second one is the score — the same gap between a good map
+and a bad scalar as §1 and §4, now with a per-pixel account of where it opens.
+
+**A maximum is worse than a top-1 % mean at this, which is the other half of §7.** At `k=1`
+(`--q 0`, the cut PatchCore and EfficientAD actually use) the same counterfactual on
+Dinomaly's own maps falls from 55.0 % to 7.2 % of the gap for `ink_mark` on camera_0. The
+top-k mean is not merely more stable than the max; it converts several times more of the
+defect's evidence into score.
+
+Two things the table will not support:
+
+* **`of gap` is comparable across classes within a run, not across runs.** Its denominator
+  is that run's own score separation, so PatchCore/camera_2's 69.5 % on `ink_mark` reflects
+  a small denominator as much as a large numerator.
+* **`q` is a share of the object; Dinomaly's 1 % is a share of the whole 392x392 crop**, a
+  larger set — the object is roughly a third of its crop, so the method's real cut is nearer
+  `q=0.03`. The sweep is there for that, and it does not rescue the slot: camera_0 goes
+  0.422 -> 0.828 hit rate between q=0.01 and q=0.03, so a wider cut admits *more* slot
+  pixels to a *larger* plateau, which is the direction that dilutes further.
+
 ---
 
 ## Open questions
 
-1. **Does the top-1% set ever contain the terminal slot?** On the frame checked it was 41 px
-   at 0% on the defect, while the map ranked the slot at 0.90 pixel AUROC. If the slot is
-   never in the top 1%, the score cannot see it at all, and the class's poor frame AUROC
-   (0.701) has a complete explanation.
+1. ~~**Does the top-1% set ever contain the terminal slot?**~~ **Answered in §9 — yes, in
+   42-59% of frames for Dinomaly on two of three cameras, and it is worth 1-2% of the score
+   gap once there.** The single frame checked by eye was not representative of the set's
+   membership, though it was representative of the *outcome*. The replacement question:
+   **what aggregator gives a small, dim, plateau-joining region weight without giving the
+   screws more?** §9 rules out both ends of the top-k family — the max sees the slot in
+   0-12% of frames, and widening to q=0.03 admits more slot pixels to a larger plateau. An
+   area-aware or contrast-to-surround statistic is the untested direction, and this is now
+   the sharpest target the benchmark has for a Phase 5 method.
 2. **Would a rank against the normal distribution at each position behave better than a
    z-score?** It assumes nothing about the spread and does not blow up where the SD is
    small. The `missing_screw` failure of §6 would probably persist — it is inherent to

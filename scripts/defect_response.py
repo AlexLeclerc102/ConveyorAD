@@ -58,7 +58,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from conveyorad.index import CAMERAS, default_data_root, index_dataset
 from conveyorad.metrics import roc_auc
-from conveyorad.predictions import load_frame, predictions_dirname, read_records
+from conveyorad.predictions import (
+    load_frame,
+    predictions_dirname,
+    read_records,
+    strict_masks,
+)
 
 METHODS = ("patchcore", "efficientad", "supersimplenet", "dinomaly")
 #: Part 8 is the ink-dot half of the identity-controlled pair, so it is the row that
@@ -90,29 +95,15 @@ def strict_diagnostics(dump: Path, records: list[dict], frames_by_id: dict) -> N
     A downscaled pixel counts as defect only if the defect covers at least half of it,
     against the dump's "any overlap at all". See the module docstring.
     """
-    from PIL import Image
-
-    def box(arr, shape):
-        img = Image.fromarray(arr.astype(np.float32))
-        return np.asarray(img.resize((shape[1], shape[0]), Image.BOX), dtype=np.float32)
-
     for r in records:
         frame = frames_by_id.get(r["id"])
         amap = load_frame(dump, r)
-        if frame is None or amap is None or frame.anomaly_mask is None:
+        masks = strict_masks(frame, amap.shape) if frame is not None and amap is not None else None
+        if masks is None:
             r.pop("pixel_auroc", None)
             continue
-        truth = np.asarray(Image.open(frame.anomaly_mask)) > 0
-        if truth.ndim == 3:
-            truth = truth.any(-1)
-        from conveyorad.methods.crop import load_object_mask
-
-        inside = box(load_object_mask(frame), amap.shape) > 0
-        positives = (box(truth, amap.shape) >= 0.5) & inside
+        positives, inside = masks
         negatives = inside & ~positives
-        if not positives.any() or not negatives.any():
-            r.pop("pixel_auroc", None)
-            continue
         r["gt_px"], r["object_px"] = int(positives.sum()), int(inside.sum())
         r["pixel_auroc"] = roc_auc(
             np.r_[amap[positives], amap[negatives]],
