@@ -39,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from conveyorad.evaluate import DEFAULT_POOLING, evaluate
 from conveyorad.index import CAMERAS, default_data_root
 from conveyorad.methods import available_methods, get_method
+from conveyorad.methods.fusion import DEFAULT_CALIBRATION
 from conveyorad.splits import available_splits, load_split
 
 #: Passage-level AUROC a *perfect* single-camera detector reaches, from README section 8.
@@ -410,7 +411,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--calibration",
-        default="zscore",
+        default=DEFAULT_CALIBRATION,
         choices=("zscore", "percentile", "none"),
         help="fused only: how per-camera scores are put on a common scale",
     )

@@ -736,12 +736,31 @@ The gain grows with supervision, which is consistent with that reading: on
 `supervised_all`, where the model is trained to fire on real defects, `mean` is +0.101 and
 wins 3-0, taking SuperSimpleNet's camera_0 from 0.781 to 0.947.
 
-**The any-frame argument does survive one level up**, where the three per-camera passage
-scores are fused: a defect one camera sees is genuine evidence about the part, and a camera
-that cannot see it has nothing to contribute. Max-over-cameras reaches a fused passage
-AUROC of 1.000 for both EfficientAD and Dinomaly and is beaten by nothing. Frame pooling
-and camera fusion are the same operation asking different questions, and they take
-different answers.
+**The any-frame argument sounds even better one level up**, where the three cameras are
+fused: a defect one camera sees is genuine evidence about the part, and a camera that
+cannot see it has nothing to contribute. It does not survive there either. Fused passage
+AUROC, `mean` frame pooling, no calibration:
+
+| camera rule | split | PatchCore | EfficientAD | SuperSimpleNet | Dinomaly |
+|---|---|---:|---:|---:|---:|
+| `max` | `one_class_nominal` | 0.810 | 0.810 | 0.750 | 1.000 |
+| `mean` | `one_class_nominal` | **0.920** | **0.940** | 0.740 | 1.000 |
+| `max` | `one_class_all_conditions` | 0.810 | 1.000 | 0.820 | 1.000 |
+| `mean` | `one_class_all_conditions` | **0.920** | 1.000 | 0.790 | 1.000 |
+
+`max` across cameras ties where the method has no weak camera (Dinomaly on both splits,
+EfficientAD on `one_class_all_conditions`) and loses by 0.11-0.13 where it has one — the
+same asymmetry as at frame level, for the same reason: one camera that fires on the wrong
+thing owns the maximum. The only rows where `max` wins are SuperSimpleNet's, by 0.01-0.03,
+and it is the weakest method here by a distance. So the answer is the same at both levels,
+and the earlier claim that camera fusion takes the opposite one was generalised from
+`one_class_all_conditions` alone.
+
+In the harness this is not a separate knob: a fused run pools *all* of a passage's frames,
+across all three cameras, with the same `pooling=` rule, which equals the two-stage
+`mean`/`mean` of the table whenever the cameras contribute equal frame counts — PTP
+synchronisation makes that nearly true. The two-stage decomposition exists in
+`pooling_sweep.py`, offline, so the rules can be compared independently.
 
 `top5` remains the middle ground, and is the one to report if isolated single-frame false
 positives dominate. `scripts/pooling_sweep.py` sweeps the whole `top-k` family plus
@@ -889,16 +908,28 @@ All four reference methods now have Phase 1 results, one model per camera. Patch
 training-free (40-70 s per camera on CPU); the other three trained on GPU. `fused` and
 `joint` protocol runs exist so far only for PatchCore — see the caveat below the table.
 
-| Method | frame AUROC | pixel AUROC | PRO | passage AUROC |
+| Method | frame AUROC | pixel AUROC | PRO | view AUROC |
 |---|---:|---:|---:|---:|
-| **Dinomaly** | **0.813** | **0.942** | **0.755** | **0.983** |
-| EfficientAD | 0.745 | 0.882 | 0.622 | 0.823 |
-| PatchCore | 0.725 | 0.866 | 0.548 | 0.830 |
-| SuperSimpleNet | 0.733 | 0.804 | 0.453 | 0.717 |
+| **Dinomaly** | **0.813** | **0.942** | **0.755** | **0.955** |
+| EfficientAD | 0.745 | 0.882 | 0.622 | 0.824 |
+| PatchCore | 0.725 | 0.866 | 0.548 | 0.849 |
+| SuperSimpleNet | 0.733 | 0.804 | 0.453 | 0.753 |
 
-Mean of the three per-camera runs; passage AUROC is `mean`-pooled (§8). Dinomaly leads on every headline metric, by a wide
-margin on PRO and passage AUROC in particular — its DINOv2 features generalise across
-camera views better than a frozen WideResNet or a from-scratch student network does.
+Mean of the three per-camera runs, `mean`-pooled (§8). **The coarse column is `view`, not
+`passage`, and that is deliberate.** A mean of three per-camera passage AUROCs averages
+three numbers with three *different* unattainable ceilings (0.975 / 0.950 / 0.975, §8), so
+it estimates the score of a randomly chosen single camera — a deployment nobody builds —
+and it is inflated by the object-novelty shortcut besides. `view` asks the same
+single-camera question with the label that camera can justify, and averaging over cameras
+is legitimate at that unit. `passage` is the headline for `fused` and `joint`, where one
+predictor spans the cameras and the ceiling is a real 1.000; the per-camera passage numbers
+are still in the breakdown below, next to the ceilings that bound them.
+
+Dinomaly leads on every headline metric, by a wide margin on PRO and view AUROC in
+particular — its DINOv2 features generalise across camera views better than a frozen
+WideResNet or a from-scratch student network does. Note that the second place changes with
+the unit: PatchCore (0.849) is ahead of EfficientAD (0.824) at view level and behind it at
+frame level (0.725 vs 0.745).
 
 Frame AUROC per condition, per-camera mean:
 
@@ -916,20 +947,20 @@ the other three) even though it trails on every other metric.
 
 Per camera, against the oracle ceiling of §8:
 
-| Method | camera | frame AUROC | pixel AUROC | PRO | passage AUROC | ceiling |
-|---|---|---:|---:|---:|---:|---:|
-| Dinomaly | camera_0 | 0.826 | 0.953 | 0.784 | 0.970 | 0.975 |
-| Dinomaly | camera_1 | 0.774 | 0.907 | 0.637 | 1.000 † | 0.950 |
-| Dinomaly | camera_2 | 0.839 | 0.966 | 0.844 | 0.980 † | 0.975 |
-| EfficientAD | camera_0 | 0.806 | 0.919 | 0.750 | 0.920 | 0.975 |
-| EfficientAD | camera_1 | 0.750 | 0.826 | 0.428 | 1.000 † | 0.950 |
-| EfficientAD | camera_2 | 0.679 | 0.901 | 0.688 | 0.550 | 0.975 |
-| PatchCore | camera_0 | 0.798 | 0.905 | 0.638 | 0.920 | 0.975 |
-| PatchCore | camera_1 | 0.776 | 0.813 | 0.435 | 1.000 † | 0.950 |
-| PatchCore | camera_2 | 0.602 | 0.880 | 0.570 | 0.570 | 0.975 |
-| SuperSimpleNet | camera_0 | 0.781 | 0.843 | 0.542 | 0.750 | 0.975 |
-| SuperSimpleNet | camera_1 | 0.738 | 0.748 | 0.353 | 0.760 | 0.950 |
-| SuperSimpleNet | camera_2 | 0.682 | 0.822 | 0.463 | 0.640 | 0.975 |
+| Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC | passage AUROC | ceiling |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Dinomaly | camera_0 | 0.826 | 0.953 | 0.784 | 0.956 | 0.970 | 0.975 |
+| Dinomaly | camera_1 | 0.774 | 0.907 | 0.637 | 0.944 | 1.000 † | 0.950 |
+| Dinomaly | camera_2 | 0.839 | 0.966 | 0.844 | 0.965 | 0.980 † | 0.975 |
+| EfficientAD | camera_0 | 0.806 | 0.919 | 0.750 | 0.912 | 0.920 | 0.975 |
+| EfficientAD | camera_1 | 0.750 | 0.826 | 0.428 | 0.929 | 1.000 † | 0.950 |
+| EfficientAD | camera_2 | 0.679 | 0.901 | 0.688 | 0.632 | 0.550 | 0.975 |
+| PatchCore | camera_0 | 0.798 | 0.905 | 0.638 | 0.930 | 0.920 | 0.975 |
+| PatchCore | camera_1 | 0.776 | 0.813 | 0.435 | 0.984 | 1.000 † | 0.950 |
+| PatchCore | camera_2 | 0.602 | 0.880 | 0.570 | 0.632 | 0.570 | 0.975 |
+| SuperSimpleNet | camera_0 | 0.781 | 0.843 | 0.542 | 0.807 | 0.750 | 0.975 |
+| SuperSimpleNet | camera_1 | 0.738 | 0.748 | 0.353 | 0.778 | 0.760 | 0.950 |
+| SuperSimpleNet | camera_2 | 0.682 | 0.822 | 0.463 | 0.675 | 0.640 | 0.975 |
 
 † Above the ceiling, and not by detecting the defect — see the §8 caveat. Under `max`
 pooling only PatchCore exceeded it; under `mean` three of the four methods do, and
@@ -937,9 +968,12 @@ Dinomaly's camera_2 (0.980) now sits above its 0.975 ceiling too. The object-nov
 inflation of §8 was always there — `max` was hiding it behind a weaker passage score.
 
 PatchCore's fused (3-camera score pooling) run: frame AUROC 0.689, pixel AUROC 0.850, PRO
-0.585, passage AUROC 0.890 (`mean`-pooled; 0.800 under the former `max` default), against a
-fused ceiling of **1.000**. The other three methods have not been run in `fused`/`joint` protocol
-yet — `scripts/run_benchmark.py --protocol fused` reuses the same per-camera checkpoints.
+0.585, passage AUROC 0.890 (`mean`-pooled and z-scored; 0.800 under the former `max`
+default), against a fused ceiling of **1.000**. That is the only method run end to end in
+`fused` protocol — but fusion for all four was swept offline from the per-frame dumps, over
+40 (frame pooler x camera rule x calibration) configurations, and the bullet below reports
+that instead. `scripts/run_benchmark.py --protocol fused` reuses the same per-camera
+checkpoints if you want the full pass.
 
 Four things this first cross-method table already says about the benchmark:
 
@@ -953,14 +987,36 @@ Four things this first cross-method table already says about the benchmark:
   the ceiling caveat than about the methods, since that unit has 100 pairs and an object
   novelty shortcut sitting in it. A leaderboard that reports only the headline mean would
   miss both.
-* **Naive multi-view fusion does not help yet, at least for PatchCore.** Equal-weight score
-  fusion reaches 0.890 at best, below camera_0 alone (0.920) — `max` pooling across cameras
-  propagates camera_2's false positives, and camera_2 is at chance on its own. Fusion buys
-  robustness against an unlucky camera choice (0.890 vs 0.830 for a random pick) but is
-  dominated by its weakest member. Recovering the gap to 1.000 needs weighted or
-  feature-level fusion, not pooling — which is the Phase 5 contribution of §7.4, now with a
-  measured baseline to beat. Whether the same holds for the other three methods is open
-  until they are run in `fused`/`joint` protocol.
+* **Equal-weight score fusion reaches the 1.000 ceiling — for the method that has no weak
+  camera.** With `mean` frame pooling, `mean` across cameras and no calibration — the best
+  of the 40 configurations swept — Dinomaly fuses to a passage AUROC of **1.000**, up from
+  0.970 / 1.000 / 0.980 per camera. EfficientAD reaches 0.940, PatchCore 0.920,
+  SuperSimpleNet 0.740.
+
+  | method | fused | camera_0 | camera_1 | camera_2 | fused − camera_0 |
+  |---|---:|---:|---:|---:|---:|
+  | **Dinomaly** | **1.000** | 0.970 | 1.000 † | 0.980 | **+0.030** |
+  | EfficientAD | 0.940 | 0.920 | 1.000 † | 0.550 | +0.020 |
+  | PatchCore | 0.920 | 0.920 | 1.000 † | 0.570 | +0.000 |
+  | SuperSimpleNet | 0.740 | 0.750 | 0.760 | 0.640 | −0.010 |
+
+  († above camera_1's own 0.950 ceiling — the object-novelty shortcut, not detection.)
+
+  **This retracts a claim earlier versions of this section made**, that recovering the gap
+  to 1.000 needs weighted or feature-level fusion rather than pooling. It does not; plain
+  equal-weight pooling gets there. That claim was measured on PatchCore alone, which is one
+  of the two methods whose camera_2 is near chance, and it was scored against "the best
+  single camera" — always camera_1, whose passage number is the confounded one sitting
+  above its own ceiling for three of four methods. Against camera_0, the best *unconfounded*
+  single camera, fusion is level or better for three of the four.
+
+  The honest open problem is narrower: **fusion is dominated by its weakest member exactly
+  when there is one.** Reliability-weighted fusion (§7.4) now has to beat 1.000 on Dinomaly,
+  and is only exercised by the two methods with a broken camera_2. Note also what *not* to
+  conclude from the sweep: `min` across cameras scores well for PatchCore (0.940) because
+  demanding all three cameras agree suppresses camera_2's false positives — but a defect
+  visible to one camera only is what this dataset is built around, and "do all cameras find
+  this part odd?" is the object-identity question wearing a fusion rule as a hat.
 * **Pooling choice matters most where the method is weakest.** For PatchCore on camera_2 the
   passage AUROC rises monotonically from `max` 0.500 to `top5` 0.530 to `mean` 0.570, the
   single-frame-false-positive regime §8 warns about; on camera_0 all three agree at 0.920.

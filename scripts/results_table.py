@@ -7,6 +7,16 @@ Reads the ``result.json`` files ``run_benchmark.py`` leaves under ``outputs/runs
 prints Markdown. Per-camera rows are reported against the oracle ceilings of README section
 8 rather than against 1.000, because part 7's stripe faces away from one camera for a whole
 NOK test passage and no single-camera method can recover that.
+
+**The per-camera headline reports ``view``, not ``passage``.** A mean of three per-camera
+passage AUROCs averages three numbers with three *different* unattainable ceilings
+(0.975 / 0.950 / 0.975), so it estimates the score of a randomly chosen single camera --
+which is not a deployment anyone builds, and is inflated by the object-novelty shortcut of
+README section 8 besides. ``view`` asks the same single-camera question with the label that
+camera can justify, and a mean over cameras is legitimate at that unit. ``passage`` stays
+the headline for ``fused`` and ``joint``, where one predictor spans the cameras and the
+ceiling is a real 1.000. The per-camera passage column is still printed in the per-camera
+breakdown below, next to the ceiling that bounds it.
 """
 
 from __future__ import annotations
@@ -24,12 +34,25 @@ ORACLE_PASSAGE_CEILING = {"camera_0": 0.975, "camera_1": 0.950, "camera_2": 0.97
 #: All three cameras together see every NOK test passage's defect, so nothing in the data
 #: reduces this one.
 FUSED_PASSAGE_CEILING = 1.000
-HEADLINE = ("frame_auroc", "pixel_auroc", "pro", "passage_auroc")
+HEADLINE = ("frame_auroc", "pixel_auroc", "pro")
+#: The coarse unit each protocol is allowed to headline; see the module docstring.
+HEADLINE_UNIT = {"per-camera": "view", "fused": "passage", "joint": "passage"}
 PROTOCOLS = ("per-camera", "fused", "joint")
 
 
 def fmt(x) -> str:
     return "–" if x is None else f"{x:.3f}"
+
+
+def coarse_auroc(result: dict, unit: str) -> float | None:
+    """AUROC at ``view`` or ``passage``, under the pooler the run actually reported.
+
+    ``headline`` in a ``result.json`` carries only the passage number, but every pooler is
+    scored at both units on every run, so the view number needs no rescoring — just the
+    right key.
+    """
+    group = result[unit].get(result["pooling"], {}).get("all")
+    return group["auroc"] if group else None
 
 
 def load_runs(root: Path, split: str) -> dict:
@@ -44,8 +67,9 @@ def load_runs(root: Path, split: str) -> dict:
 
 def headline_table(runs: dict, protocol: str) -> str:
     """One row per method: the four numbers a results table needs."""
+    unit = HEADLINE_UNIT[protocol]
     lines = [
-        "| Method | frame AUROC | pixel AUROC | PRO | passage AUROC |",
+        f"| Method | frame AUROC | pixel AUROC | PRO | {unit} AUROC |",
         "|---|---:|---:|---:|---:|",
     ]
     for method, protocols in sorted(runs.items()):
@@ -56,18 +80,22 @@ def headline_table(runs: dict, protocol: str) -> str:
         for key in HEADLINE:
             found = [r["headline"][key] for r in results.values() if r["headline"][key] is not None]
             values[key] = sum(found) / len(found) if found else None
+        coarse = [a for a in (coarse_auroc(r, unit) for r in results.values()) if a is not None]
         label = f"{method} (mean of 3)" if protocol == "per-camera" else method
         lines.append(
             f"| {label} | {fmt(values['frame_auroc'])} | {fmt(values['pixel_auroc'])} |"
-            f" {fmt(values['pro'])} | {fmt(values['passage_auroc'])} |"
+            f" {fmt(values['pro'])} | {fmt(sum(coarse) / len(coarse) if coarse else None)} |"
         )
     return "\n".join(lines)
 
 
 def per_camera_table(runs: dict) -> str:
     lines = [
-        "| Method | camera | frame AUROC | pixel AUROC | PRO | passage AUROC | ceiling |",
-        "|---|---|---:|---:|---:|---:|---:|",
+        (
+            "| Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC |"
+            " passage AUROC | ceiling |"
+        ),
+        "|---|---|---:|---:|---:|---:|---:|---:|",
     ]
     for method, protocols in sorted(runs.items()):
         results = protocols.get("per-camera")
@@ -81,7 +109,8 @@ def per_camera_table(runs: dict) -> str:
             lines.append(
                 f"| {method} | {camera} | {fmt(head['frame_auroc'])} |"
                 f" {fmt(head['pixel_auroc'])} | {fmt(head['pro'])} |"
-                f" {fmt(head['passage_auroc'])} | {ORACLE_PASSAGE_CEILING[camera]:.3f} |"
+                f" {fmt(coarse_auroc(result, 'view'))} | {fmt(head['passage_auroc'])} |"
+                f" {ORACLE_PASSAGE_CEILING[camera]:.3f} |"
             )
     return "\n".join(lines)
 
@@ -199,7 +228,8 @@ def main() -> int:
                 "\nvisible defect evidence; a method scoring an unfamiliar *part* as"
                 "\nanomalous can exceed them. The `view` unit is the honest single-camera"
                 "\npassage question — it labels a passage negative for a camera that never"
-                "\nsees the defect."
+                "\nsees the defect, which is why it and not `passage` is the per-camera"
+                "\nheadline above."
             )
         if protocol == "fused":
             print(f"\nPassage ceiling with all three cameras: {FUSED_PASSAGE_CEILING:.3f}")

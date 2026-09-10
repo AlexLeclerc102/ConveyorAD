@@ -54,9 +54,11 @@ Phase = Literal[1, 2]
 #: that show nothing dilutes the evidence. That argument is sound and empirically wrong:
 #: it counts the dilution and ignores the other tail, where a distractor entering the belt
 #: for two frames owns the maximum of a whole view. The dilution is bounded and the
-#: distractor is not. Note that the any-frame argument *does* hold one level up, where the
-#: three cameras are fused — a defect one camera sees is real evidence about the part —
-#: which is why fusion still takes the max (README §7.4).
+#: distractor is not. The same holds one level up, where the three cameras are fused: the
+#: any-frame argument sounds stronger there — a defect one camera sees is real evidence
+#: about the part — but max-over-cameras only ties `mean` for methods with no weak camera
+#: and loses by 0.11-0.13 for the rest, so a fused run pools every frame of a passage,
+#: across all three cameras, with this same rule (README §8).
 #:
 #: ``top5`` is the middle ground, and is what to report if single-frame false positives
 #: dominate. A 10% trimmed mean was also swept and is statistically indistinguishable

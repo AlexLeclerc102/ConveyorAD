@@ -34,6 +34,7 @@ from run_benchmark import train_frames  # noqa: E402
 
 from conveyorad.evaluate import DEFAULT_POOLING, evaluate  # noqa: E402
 from conveyorad.index import CAMERAS, default_data_root  # noqa: E402
+from conveyorad.methods.fusion import DEFAULT_CALIBRATION  # noqa: E402
 from conveyorad.predictions import PredictionWriter, predictions_dirname  # noqa: E402
 from conveyorad.splits import available_splits, load_split  # noqa: E402
 
@@ -230,7 +231,12 @@ def main() -> int:
     parser.add_argument("--run-dir", default="outputs/runs", help="where the checkpoints are")
     parser.add_argument("--out", default="outputs/runs", help="baselines only: where to write")
     parser.add_argument("--protocol", default="fused", choices=("per-camera", "joint", "fused"))
-    parser.add_argument("--calibration", default="zscore", choices=("zscore", "percentile", "none"))
+    parser.add_argument(
+        "--calibration",
+        default=DEFAULT_CALIBRATION,
+        choices=("zscore", "percentile", "none"),
+        help="fused only: how per-camera scores are put on a common scale",
+    )
     parser.add_argument(
         "--recalibrate", action="store_true", help="refit rather than reuse calibration.json"
     )
