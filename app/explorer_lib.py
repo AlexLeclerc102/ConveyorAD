@@ -359,6 +359,30 @@ def normalise(amap: np.ndarray, vmin: float | None = None, vmax: float | None = 
     return np.clip((amap - low) / (high - low), 0, 1).astype(np.float32)
 
 
+def run_scale(frame: pd.DataFrame, quantile: float = 0.5) -> tuple[float, float] | None:
+    """A colour scale shared by every frame of a run, from the dump's stored extremes.
+
+    Each map is quantised per frame, but ``map_vmin``/``map_vmax`` travel with it and
+    :func:`conveyorad.predictions.load_frame` puts it back on the method's own score scale —
+    so the frames *are* comparable, and only a per-frame colour stretch destroys that. This
+    reads the two columns rather than loading a single map.
+
+    The default takes the **median** frame's range rather than the run's extremes, and that
+    is a deliberate trade. This run's per-frame maxima span 0.105 at the 2nd percentile to
+    0.387 at the 98th, so a scale covering the hottest frame renders every ordinary one
+    nearly black — technically honest, useless to look at. On the median range a typical
+    frame uses the whole ramp, colder frames stay dim, and the hottest saturate, which is
+    itself the thing worth seeing. Lower ``quantile`` toward 0 to stop the saturation.
+    """
+    if not {"map_vmin", "map_vmax"} <= set(frame.columns):
+        return None
+    low = pd.to_numeric(frame["map_vmin"], errors="coerce").dropna()
+    high = pd.to_numeric(frame["map_vmax"], errors="coerce").dropna()
+    if low.empty or high.empty:
+        return None
+    return float(low.quantile(quantile)), float(high.quantile(1 - quantile))
+
+
 def mask_outline(mask: np.ndarray, width: int = 2) -> np.ndarray:
     """Boundary pixels of a binary mask, by dilation minus the mask itself."""
     if not mask.any():
@@ -406,6 +430,8 @@ def compose(
     crop_to_object: bool = False,
     peak: tuple[int, int] | None = None,
     width: int = 520,
+    top_ratio: float | None = None,
+    inside_object_only: bool = False,
 ) -> Image.Image:
     """One frame with its anomaly map over it and the ground truth outlined.
 
@@ -413,6 +439,20 @@ def compose(
     transparent and the image underneath remains readable — a flat alpha hides the part and
     makes every map look like a blob. Ground truth is drawn as an outline, never a fill,
     because a filled mask covers the pixels the map is being judged on.
+
+    ``top_ratio`` draws **only** the hottest fraction of the map, and is how to see what an
+    image score is actually made of: Dinomaly's is the mean of the hottest 1 %
+    (``top_ratio=0.01``), so at that setting this shows the score's entire input, which is
+    around 40 of 4 000 object pixels. A defect that lifts a region without owning the single
+    hottest pixel appears here; under a peak marker it does not. The fraction is taken
+    inside the object mask when one is given, since that is the population every metric uses.
+
+    ``inside_object_only`` stops the map being drawn outside the object.
+    :meth:`conveyorad.methods.crop.Crop.paste_back` fills everything beyond the Phase 1 crop
+    window with the crop map's *own minimum* — a per-frame constant that moves as the part
+    enters and leaves, and not a measurement. Under a per-frame scale it is always the
+    minimum and so invisible; against a fixed scale it repaints the background frame to
+    frame, which reads as the map changing when nothing has.
     """
     image = Image.open(image_path).convert("RGB")
     canvas = np.asarray(image).astype(np.float32)
@@ -424,6 +464,13 @@ def compose(
         if truth.ndim == 3:
             truth = truth.any(axis=2)
 
+    obj = None
+    if object_path and Path(object_path).exists():
+        obj = np.asarray(Image.open(object_path).resize((width_px, height), Image.NEAREST))
+        if obj.ndim == 3:
+            obj = obj.any(axis=2)
+        obj = obj > 0
+
     if amap is not None:
         resized = np.asarray(
             Image.fromarray(np.asarray(amap, dtype=np.float32)).resize(
@@ -431,10 +478,20 @@ def compose(
             ),
             dtype=np.float32,
         )
-        strength = normalise(resized, vmin, vmax)
+        inside = obj if obj is not None else np.ones(resized.shape, dtype=bool)
+        low, high = vmin, vmax
+        visible = inside if (inside_object_only or top_ratio) else np.ones_like(inside)
+        if top_ratio and inside.any():
+            # Rescale from the cut so the kept set is coloured across the full ramp; at 1 %
+            # a handful of pixels all sitting at the top of the run's range would otherwise
+            # render as one flat colour.
+            cut = float(np.quantile(resized[inside], 1 - top_ratio))
+            visible = inside & (resized >= cut)
+            low, high = cut, float(resized[inside].max())
+        strength = normalise(resized, low, high)
         rgb = colorize(strength, cmap).astype(np.float32)
-        weight = (alpha * strength)[..., None]
-        canvas = canvas * (1 - weight) + rgb * weight
+        weight = (alpha * strength) * visible
+        canvas = canvas * (1 - weight[..., None]) + rgb * weight[..., None]
 
     if show_truth and truth is not None and truth.any():
         outline = mask_outline(truth, width=max(2, height // 400))
@@ -445,12 +502,7 @@ def compose(
         x = int(peak[1] / amap.shape[1] * width_px)
         canvas = _draw_cross(canvas, y, x, size=max(8, height // 60))
 
-    box = None
-    if crop_to_object and object_path and Path(object_path).exists():
-        obj = np.asarray(Image.open(object_path))
-        if obj.ndim == 3:
-            obj = obj.any(axis=2)
-        box = bbox_of(obj > 0)
+    box = bbox_of(obj) if (crop_to_object and obj is not None) else None
 
     out = Image.fromarray(canvas.clip(0, 255).astype(np.uint8))
     if box is not None:

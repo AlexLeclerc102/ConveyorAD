@@ -514,8 +514,13 @@ def failure_subset(frame: pd.DataFrame, mode: str) -> pd.DataFrame:
     return frame.sort_values("score", ascending=False)
 
 
-def show_frame(record: dict, run_list, shared_scale: bool, options: dict) -> None:
-    """One frame, one column per run, over the same image."""
+def show_frame(record: dict, run_list, options: dict) -> None:
+    """One frame, one column per run, over the same image.
+
+    What is drawn is governed entirely by ``options`` from :func:`viewer_options`, including
+    which frames share a colour scale — a display choice that changes what the picture means,
+    so it belongs beside the other display controls rather than as a checkbox of its own.
+    """
     import json
 
     paths = lib.frame_paths(record, dataset_root)
@@ -531,14 +536,23 @@ def show_frame(record: dict, run_list, shared_scale: bool, options: dict) -> Non
         records[run.id] = row
         maps[run.id] = _heatmap(str(run.predictions_dir), json.dumps(row, default=str))
 
+    # Two maps on their own scales always look equally hot; one scale is the only way to see
+    # that a method is uniformly unsure rather than confidently wrong. "the whole run" goes
+    # further and makes frames comparable to each other, which is what it takes to see that a
+    # defective passage is no hotter overall than a normal one.
     vmin = vmax = None
-    if shared_scale:
-        # Two maps on their own scales always look equally hot; one scale is the only way
-        # to see that a method is uniformly unsure rather than confidently wrong.
+    scale = options.get("scale", "this frame")
+    if scale == "the runs shown":
         values = [m for m in maps.values() if m is not None]
         if values:
             vmin = float(min(float(np.min(m)) for m in values))
             vmax = float(max(float(np.max(m)) for m in values))
+    elif scale == "the whole run":
+        spans = [lib.run_scale(load_predictions(run)) for run in run_list]
+        spans = [span for span in spans if span is not None]
+        if spans:
+            vmin = min(span[0] for span in spans)
+            vmax = max(span[1] for span in spans)
 
     columns = st.columns(len(run_list) or 1)
     for col, run in zip(columns, run_list, strict=False):
@@ -562,6 +576,8 @@ def show_frame(record: dict, run_list, shared_scale: bool, options: dict) -> Non
                 crop_to_object=options["crop"],
                 peak=peak if options["show_peak"] and isinstance(peak, list) else None,
                 width=options["width"],
+                top_ratio=options.get("top"),
+                inside_object_only=options.get("inside_only", False),
             )
             st.image(image, width="stretch")
             st.caption(
@@ -584,7 +600,31 @@ def show_frame(record: dict, run_list, shared_scale: bool, options: dict) -> Non
         f"{record['part_id']}, defect: {record.get('defect_class', '-')}. "
         "Green outline: ground truth. Cross: the map's hottest pixel."
     )
-    st.image(lib.colorbar(cmap=options["cmap"]), caption="cold → hot")
+    bar = "cold → hot"
+    if options.get("top"):
+        bar += f" · showing the hottest {options['top']:.1%} of the object, rescaled from the cut"
+    elif vmin is not None:
+        bar += f" · {vmin:.3f} to {vmax:.3f}, shared by {scale}"
+    else:
+        bar += " · this frame's own range — not comparable between frames"
+    st.image(lib.colorbar(cmap=options["cmap"]), caption=bar)
+
+
+#: What fraction of the map to draw, and why anyone would want less than all of it. ``1 %``
+#: is Dinomaly's ``top_ratio``, so at that setting the overlay is exactly the set its image
+#: score averages.
+TOP_RATIOS = {
+    "all of it": None,
+    "top 5%": 0.05,
+    "top 1% — Dinomaly's score": 0.01,
+    "top 0.5%": 0.005,
+    "top 0.1%": 0.001,
+}
+
+#: Which frames share one colour scale. Per-frame stretching makes a normal part look
+#: exactly as hot as a defective one, which is the comparison most people open this page to
+#: make; the run-wide scale is read from the dump's stored per-frame extremes.
+SCALES = ("this frame", "the runs shown", "the whole run")
 
 
 def viewer_options(key: str) -> dict:
@@ -593,10 +633,27 @@ def viewer_options(key: str) -> dict:
         options = {
             "alpha": c1.slider("Heatmap opacity", 0.0, 1.0, 0.65, 0.05, key=f"{key}a"),
             "cmap": c1.selectbox("Colour map", list(lib.COLORMAPS), key=f"{key}cm"),
+            "top": TOP_RATIOS[c1.selectbox("Show", list(TOP_RATIOS), key=f"{key}top")],
             "width": c2.select_slider(
                 "Width (px)", [320, 420, 520, 700, 900], value=520, key=f"{key}w"
             ),
             "crop": c2.checkbox("Crop to the object", True, key=f"{key}cr"),
+            "inside_only": c2.checkbox(
+                "Only inside the object",
+                True,
+                key=f"{key}io",
+                help="Outside the Phase 1 crop window the map is a per-frame fill, not a "
+                "measurement — and it is the region every metric already ignores.",
+            ),
+            "scale": c3.radio(
+                "Colour scale shared by",
+                SCALES,
+                index=0,
+                key=f"{key}sc",
+                help="Per frame, every map is stretched to its own range, so a normal part "
+                "looks as hot as a defective one. The stored maps are on a common scale, so "
+                "'the whole run' compares frames and passages honestly.",
+            ),
             "show_truth": c3.checkbox("Outline ground truth", True, key=f"{key}t"),
             "show_peak": c3.checkbox("Mark the map's peak", True, key=f"{key}pk"),
         }
@@ -699,10 +756,7 @@ def page_failures() -> None:
     index = rows[0] if rows else 0
     record = subset.head(400).iloc[index].to_dict()
     options = viewer_options("fail")
-    shared = st.checkbox(
-        "One colour scale across the compared runs", value=False, key="fail_shared"
-    )
-    show_frame(record, run_list, shared, options)
+    show_frame(record, run_list, options)
 
     with st.expander("Where these failures are concentrated"):
         pivot = (
@@ -815,8 +869,7 @@ def page_timeline() -> None:
     index = st.select_slider("Frame", options=indices, value=indices[len(indices) // 2])
     record = per_camera[per_camera["frame_index"] == index].iloc[0].to_dict()
     options = viewer_options("timeline")
-    shared = st.checkbox("One colour scale across the compared runs", value=False, key="tl_shared")
-    show_frame(record, selected, shared, options)
+    show_frame(record, selected, options)
 
 
 PAGES = {

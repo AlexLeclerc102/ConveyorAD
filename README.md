@@ -1204,6 +1204,23 @@ uv run streamlit run app/results_explorer.py
 | Failure explorer | which frames are wrong at a chosen operating point, and what their heatmaps show |
 | Passage timeline | the per-frame scores behind a pooled passage score, against where the defect is visible |
 
+**Three display controls decide what a heatmap means**, and the defaults are not the
+honest-looking ones:
+
+* **Colour scale shared by** — *this frame* (default) stretches every map to its own range,
+  so a normal part looks exactly as hot as a defective one. *the whole run* puts every frame
+  on one scale, read from the dump's stored `map_vmin`/`map_vmax`, and is what it takes to
+  see that a defective passage is no hotter overall than a normal one. It uses the median
+  frame's range, so ordinary frames use the full ramp and the hottest saturate.
+* **Show** — draw only the hottest fraction of the map. At *top 1 %* the overlay is exactly
+  the set Dinomaly's image score averages (`top_ratio=0.01`), about 40 of 4 000 object
+  pixels. A defect that lifts a region without owning the single hottest pixel shows up
+  here and does not under the peak marker.
+* **Only inside the object** — outside the Phase 1 crop window the map is a per-frame fill
+  (`Crop.paste_back`), not a measurement, and it is the region every metric already ignores.
+  With a fixed colour scale that fill repaints the background frame to frame, which reads as
+  the map changing when nothing has.
+
 The leaderboard and breakdowns need nothing but the `result.json` a run already writes. The
 other three need the per-frame dump, which `scripts/dump_predictions.py` produces by
 reloading a run's checkpoints and replaying the test pass with a recorder attached — it
