@@ -39,7 +39,13 @@ from typing import Literal, Protocol
 import numpy as np
 
 from conveyorad.index import CAMERAS, Frame, Passage
-from conveyorad.metrics import PixelAccumulator, PixelMetrics, average_precision, roc_auc
+from conveyorad.metrics import (
+    PixelAccumulator,
+    PixelMetrics,
+    average_precision,
+    bootstrap_auroc_ci,
+    roc_auc,
+)
 from conveyorad.splits import Partition, Split, frame_defect_classes, frame_label
 
 Phase = Literal[1, 2]
@@ -138,6 +144,10 @@ class UnitMetrics:
     n_anomalous: int
     auroc: float | None
     ap: float | None
+    #: 95% percentile bootstrap interval on ``auroc``, resampling whole passages — see
+    #: :func:`conveyorad.metrics.bootstrap_auroc_ci`. ``None`` on a group too small or
+    #: single-class to have one, and on results written before intervals existed.
+    auroc_ci: tuple[float, float] | None = None
 
     @property
     def evaluable(self) -> bool:
@@ -149,6 +159,7 @@ class UnitMetrics:
             "n_anomalous": self.n_anomalous,
             "auroc": self.auroc,
             "ap": self.ap,
+            "auroc_ci": list(self.auroc_ci) if self.auroc_ci else None,
         }
 
 
@@ -328,12 +339,22 @@ class EvalResult:
 
 @dataclass
 class _Group:
+    """Scores, labels and the passage each came from.
+
+    The passage is carried so the interval can resample it: at frame level the members of
+    one passage are one observation, not thirty-three. At view and passage level one
+    observation already *is* one unit, and the cluster only matters for a ``fused`` or
+    ``joint`` run, where a passage contributes three views.
+    """
+
     scores: list[float] = field(default_factory=list)
     labels: list[int] = field(default_factory=list)
+    clusters: list[str] = field(default_factory=list)
 
-    def add(self, score: float, label: int) -> None:
+    def add(self, score: float, label: int, cluster: str) -> None:
         self.scores.append(score)
         self.labels.append(label)
+        self.clusters.append(cluster)
 
     def compute(self) -> UnitMetrics:
         labels = np.asarray(self.labels, dtype=int)
@@ -344,6 +365,7 @@ class _Group:
             n_anomalous=n_pos,
             auroc=roc_auc(scores, labels),
             ap=average_precision(scores, labels),
+            auroc_ci=bootstrap_auroc_ci(scores, labels, self.clusters),
         )
 
 
@@ -432,8 +454,9 @@ def evaluate(
     frames_all = _Group()
     by_condition: dict[str, _Group] = defaultdict(_Group)
     by_camera: dict[str, _Group] = defaultdict(_Group)
-    class_scores: dict[str, list[float]] = defaultdict(list)
-    negatives: list[float] = []
+    #: ``(score, passage key)`` — the key so the interval can resample whole passages.
+    class_scores: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    negatives: list[tuple[float, str]] = []
 
     pixel_all = PixelAccumulator()
     pixel_by_condition: dict[str, PixelAccumulator] = defaultdict(PixelAccumulator)
@@ -514,24 +537,24 @@ def evaluate(
             if unseen_defect:
                 continue
 
-            frames_all.add(score, label)
-            by_condition[condition].add(score, label)
-            by_camera[camera_id].add(score, label)
+            frames_all.add(score, label, passage.key)
+            by_condition[condition].add(score, label, passage.key)
+            by_camera[camera_id].add(score, label, passage.key)
 
             if per_defect_class:
                 if label:
                     for cls in classes:
-                        class_scores[cls].append(score)
+                        class_scores[cls].append((score, passage.key))
                 else:
-                    negatives.append(score)
+                    negatives.append((score, passage.key))
 
         if not view_frame_scores:
             continue
         arr = np.asarray(view_frame_scores, dtype=float)
         for name, pool in POOLERS.items():
             pooled = pool(arr)
-            view_groups[name].add(pooled, view_label)
-            view_by_condition[name][condition].add(pooled, view_label)
+            view_groups[name].add(pooled, view_label, passage.key)
+            view_by_condition[name][condition].add(pooled, view_label, passage.key)
         passage_meta[passage.key] = (int(passage.label == "NOK"), condition)
 
     if n_frames == 0:
@@ -547,8 +570,8 @@ def evaluate(
         arr = np.asarray(scores, dtype=float)
         for name, pool in POOLERS.items():
             pooled = pool(arr)
-            passage_groups[name].add(pooled, label)
-            passage_by_condition[name][condition].add(pooled, label)
+            passage_groups[name].add(pooled, label, key)
+            passage_by_condition[name][condition].add(pooled, label, key)
 
     def evaluable(groups: dict[str, _Group]) -> dict[str, UnitMetrics]:
         return {k: g.compute() for k, g in sorted(groups.items())}
@@ -575,15 +598,17 @@ def evaluate(
     )
 
     if per_defect_class and negatives:
-        neg = np.asarray(negatives, dtype=float)
+        neg = np.asarray([s for s, _ in negatives], dtype=float)
+        neg_keys = [k for _, k in negatives]
         for cls, pos in sorted(class_scores.items()):
-            scores = np.concatenate([neg, np.asarray(pos, dtype=float)])
+            scores = np.concatenate([neg, np.asarray([s for s, _ in pos], dtype=float)])
             labels = np.concatenate([np.zeros(neg.size, int), np.ones(len(pos), int)])
             result.frame_by_defect_class[cls] = UnitMetrics(
                 n_normal=int(neg.size),
                 n_anomalous=len(pos),
                 auroc=roc_auc(scores, labels),
                 ap=average_precision(scores, labels),
+                auroc_ci=bootstrap_auroc_ci(scores, labels, neg_keys + [k for _, k in pos]),
             )
 
     if has_maps:

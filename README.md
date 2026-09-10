@@ -685,6 +685,15 @@ Defect-class AUROC scores that class's positives against **all** negatives, so
 `ink_mark` — never seen in training under any split (§7) — is directly comparable to the
 seen classes.
 
+**Every AUROC carries a 95% bootstrap interval** in `auroc_ci`, resampling whole passages
+rather than frames — 33 frames of one passage are one observation of one physical part, and
+treating them as 33 would understate the width by roughly √33. With 25 test passages the
+intervals are wide enough to matter (see §9), which is the point of publishing them.
+`conveyorad.metrics.bootstrap_auroc_ci` is the implementation; pixel AUROC and PRO have
+none, because the streaming histogram they come from has already discarded the per-pixel
+scores an interval would resample. Runs written before this existed report `null`;
+`scripts/backfill_intervals.py` fills them in from the per-frame dump without a GPU pass.
+
 ### Keeping the per-frame predictions
 
 The harness reduces a run to AUROCs and drops the per-frame scores and anomaly maps it
@@ -949,23 +958,50 @@ Per camera, against the oracle ceiling of §8:
 
 | Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC | passage AUROC | ceiling |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Dinomaly | camera_0 | 0.826 | 0.953 | 0.784 | 0.956 | 0.970 | 0.975 |
-| Dinomaly | camera_1 | 0.774 | 0.907 | 0.637 | 0.944 | 1.000 † | 0.950 |
-| Dinomaly | camera_2 | 0.839 | 0.966 | 0.844 | 0.965 | 0.980 † | 0.975 |
-| EfficientAD | camera_0 | 0.806 | 0.919 | 0.750 | 0.912 | 0.920 | 0.975 |
-| EfficientAD | camera_1 | 0.750 | 0.826 | 0.428 | 0.929 | 1.000 † | 0.950 |
-| EfficientAD | camera_2 | 0.679 | 0.901 | 0.688 | 0.632 | 0.550 | 0.975 |
-| PatchCore | camera_0 | 0.798 | 0.905 | 0.638 | 0.930 | 0.920 | 0.975 |
-| PatchCore | camera_1 | 0.776 | 0.813 | 0.435 | 0.984 | 1.000 † | 0.950 |
-| PatchCore | camera_2 | 0.602 | 0.880 | 0.570 | 0.632 | 0.570 | 0.975 |
-| SuperSimpleNet | camera_0 | 0.781 | 0.843 | 0.542 | 0.807 | 0.750 | 0.975 |
-| SuperSimpleNet | camera_1 | 0.738 | 0.748 | 0.353 | 0.778 | 0.760 | 0.950 |
-| SuperSimpleNet | camera_2 | 0.682 | 0.822 | 0.463 | 0.675 | 0.640 | 0.975 |
+| Dinomaly | camera_0 | 0.826 [0.72, 0.91] | 0.953 | 0.784 | 0.956 [0.86, 1.00] | 0.970 [0.89, 1.00] | 0.975 |
+| Dinomaly | camera_1 | 0.774 [0.63, 0.88] | 0.907 | 0.637 | 0.944 [0.83, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| Dinomaly | camera_2 | 0.839 [0.74, 0.91] | 0.966 | 0.844 | 0.965 [0.88, 1.00] | 0.980 [0.91, 1.00] † | 0.975 |
+| EfficientAD | camera_0 | 0.806 [0.70, 0.90] | 0.919 | 0.750 | 0.912 [0.75, 1.00] | 0.920 [0.72, 1.00] | 0.975 |
+| EfficientAD | camera_1 | 0.750 [0.63, 0.84] | 0.826 | 0.428 | 0.929 [0.78, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| EfficientAD | camera_2 | 0.679 [0.54, 0.81] | 0.901 | 0.688 | 0.632 [0.24, 0.97] | 0.550 [0.09, 0.94] | 0.975 |
+| PatchCore | camera_0 | 0.798 [0.70, 0.88] | 0.905 | 0.638 | 0.930 [0.80, 1.00] | 0.920 [0.76, 1.00] | 0.975 |
+| PatchCore | camera_1 | 0.776 [0.66, 0.86] | 0.813 | 0.435 | 0.984 [0.93, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| PatchCore | camera_2 | 0.602 [0.47, 0.72] | 0.880 | 0.570 | 0.632 [0.31, 0.92] | 0.570 [0.22, 0.92] | 0.975 |
+| SuperSimpleNet | camera_0 | 0.781 [0.66, 0.89] | 0.843 | 0.542 | 0.807 [0.53, 1.00] | 0.750 [0.42, 0.98] | 0.975 |
+| SuperSimpleNet | camera_1 | 0.738 [0.60, 0.86] | 0.748 | 0.353 | 0.778 [0.50, 0.98] | 0.760 [0.36, 1.00] | 0.950 |
+| SuperSimpleNet | camera_2 | 0.682 [0.55, 0.80] | 0.822 | 0.463 | 0.675 [0.36, 0.94] | 0.640 [0.27, 0.96] | 0.975 |
 
 † Above the ceiling, and not by detecting the defect — see the §8 caveat. Under `max`
 pooling only PatchCore exceeded it; under `mean` three of the four methods do, and
 Dinomaly's camera_2 (0.980) now sits above its 0.975 ceiling too. The object-novelty
 inflation of §8 was always there — `max` was hiding it behind a weaker passage score.
+
+**Every AUROC is printed with a 95% bootstrap interval, and they are wide.** The test set
+is 5 OK and 20 NOK passages, so a passage AUROC is a rank statistic over 100 pairs: its
+resolution is 0.01 and a 0.05 gap is five swapped pairs. The interval resamples whole
+**passages**, not frames — the 33 frames of one passage are 33 views of one physical part
+under one condition, and resampling them independently would treat them as 33 trials and
+shrink the interval by roughly √33. That is why the frame-level intervals here are ±0.1
+rather than the ±0.02 an unclustered bootstrap would report. Even the honest version is
+optimistic: the right unit is arguably the physical *part*, and 25 passages are about six
+objects, but the test split has three object groups — too few to resample.
+
+Read them as a warning about **single** numbers, not about every comparison. No two
+methods' intervals separate at any unit here — Dinomaly's 0.956 [0.86, 1.00] on camera_0
+view overlaps PatchCore's 0.930 [0.80, 1.00] almost entirely — and yet the `max` → `mean`
+pooling result of §8, a difference of the same 0.05 size, holds 10-1 over paired runs on
+those same passages. A marginal interval asks "how well does this method score", which 25
+passages genuinely cannot pin down; a paired comparison on the same passages asks a much
+better-determined question. Both belong in a results table, and neither substitutes for the
+other. `scripts/backfill_intervals.py` adds intervals to a `result.json` written before the
+harness computed them, recomputing the units from the per-frame dump and refusing any run
+whose dump and result disagree.
+
+One artefact worth naming: a saturated score gives a degenerate interval. Dinomaly's
+camera_1 passage AUROC of 1.000 [1.00, 1.00] does not mean it is known exactly — it means
+every resample was also perfect, which is what perfect separation on 5 × 20 pairs looks
+like. It is a statement about the unit's resolution, and about the object-novelty shortcut
+sitting in it, not about certainty.
 
 PatchCore's fused (3-camera score pooling) run: frame AUROC 0.689, pixel AUROC 0.850, PRO
 0.585, passage AUROC 0.890 (`mean`-pooled and z-scored; 0.800 under the former `max`
@@ -1022,6 +1058,127 @@ Four things this first cross-method table already says about the benchmark:
   single-frame-false-positive regime §8 warns about; on camera_0 all three agree at 0.920.
   This observation is what prompted the full sweep of §7.4, which measured the same effect
   across all ten runs and moved the harness default from `max` to `mean`.
+
+### The rest of the grid — `one_class_all_conditions` and the supervised splits
+
+The other three splits of §7 ("The four splits"), Phase 1, on the same 25-passage /
+2 422-frame test set throughout. **The grid is ten runs, not sixteen:** SuperSimpleNet is the only reference
+method with a supervised path, and the other three cannot run the supervised splits at all
+— not because they would score badly, but because they would silently train on defects.
+`run_benchmark.py` refuses that combination now (§7.4).
+
+**`one_class_all_conditions`** — the same OK training passages plus the four non-nominal
+conditions, so the model sees the lighting drop and the clutter during training but still
+never sees a defect.
+
+| Method | frame AUROC | pixel AUROC | PRO | view AUROC |
+|---|---:|---:|---:|---:|
+| Dinomaly (mean of 3) | 0.824 | 0.943 | 0.762 | 0.961 |
+| EfficientAD (mean of 3) | 0.785 | 0.902 | 0.679 | 0.888 |
+| PatchCore (mean of 3) | 0.728 | 0.879 | 0.567 | 0.846 |
+| SuperSimpleNet (mean of 3) | 0.761 | 0.790 | 0.431 | 0.804 |
+
+| Method | closed_shutter | half_closed_shutter | inc_speed | nominal | with_background_objects |
+|---|---|---|---|---|---|
+| Dinomaly | 0.959 | 0.564 | 0.979 | 0.789 | 0.895 |
+| EfficientAD | 0.854 | 0.530 | 0.919 | 0.777 | 0.860 |
+| PatchCore | 0.795 | 0.542 | 0.958 | 0.692 | 0.837 |
+| SuperSimpleNet | 0.907 | 0.712 | 0.980 | 0.771 | 0.798 |
+
+| Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC | passage AUROC | ceiling |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Dinomaly | camera_0 | 0.841 [0.74, 0.92] | 0.955 | 0.797 | 0.965 [0.88, 1.00] | 0.980 [0.91, 1.00] † | 0.975 |
+| Dinomaly | camera_1 | 0.781 [0.64, 0.89] | 0.906 | 0.639 | 0.952 [0.83, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| Dinomaly | camera_2 | 0.849 [0.76, 0.92] | 0.968 | 0.848 | 0.965 [0.87, 1.00] | 0.990 [0.94, 1.00] † | 0.975 |
+| EfficientAD | camera_0 | 0.833 [0.73, 0.92] | 0.925 | 0.763 | 0.930 [0.78, 1.00] | 0.930 [0.75, 1.00] | 0.975 |
+| EfficientAD | camera_1 | 0.793 [0.68, 0.88] | 0.848 | 0.483 | 0.944 [0.83, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| EfficientAD | camera_2 | 0.728 [0.61, 0.83] | 0.934 | 0.791 | 0.789 [0.56, 0.96] | 0.710 [0.45, 0.92] | 0.975 |
+| PatchCore | camera_0 | 0.776 [0.68, 0.86] | 0.904 | 0.632 | 0.921 [0.80, 1.00] | 0.920 [0.79, 1.00] | 0.975 |
+| PatchCore | camera_1 | 0.771 [0.64, 0.86] | 0.837 | 0.464 | 0.968 [0.90, 1.00] | 0.990 [0.94, 1.00] † | 0.950 |
+| PatchCore | camera_2 | 0.638 [0.51, 0.76] | 0.896 | 0.607 | 0.649 [0.35, 0.92] | 0.580 [0.24, 0.90] | 0.975 |
+| SuperSimpleNet | camera_0 | 0.787 [0.68, 0.88] | 0.832 | 0.492 | 0.842 [0.61, 1.00] | 0.830 [0.55, 1.00] | 0.975 |
+| SuperSimpleNet | camera_1 | 0.766 [0.64, 0.87] | 0.727 | 0.304 | 0.833 [0.58, 1.00] | 0.810 [0.45, 1.00] | 0.950 |
+| SuperSimpleNet | camera_2 | 0.731 [0.62, 0.83] | 0.811 | 0.496 | 0.737 [0.47, 0.95] | 0.700 [0.38, 0.95] | 0.975 |
+
+Against `one_class_nominal`, on the identical test set, view AUROC moves **EfficientAD
++0.064, SuperSimpleNet +0.051, Dinomaly +0.006, PatchCore −0.003**. Two things are worth
+reading out of that spread:
+
+* **The methods that gain are the ones that were failing on camera_2.** EfficientAD's
+  camera_2 view AUROC goes 0.632 → 0.789 and its passage 0.550 → 0.710, the largest single
+  movement anywhere in the grid. PatchCore's camera_2 barely moves (0.632 → 0.649) and
+  stays the worst number in the table. So the camera_2 collapse is not one phenomenon: part
+  of EfficientAD's was a training-distribution gap that condition diversity closes, and
+  PatchCore's is not that.
+* **Dinomaly was already there.** +0.006 on a method at 0.955 says the extra conditions
+  taught it nothing it had not generalised to from nominal frames alone — the same
+  DINOv2-transfers claim the per-camera spread makes, arrived at from a different direction.
+
+`half_closed_shutter` stays the hard condition for everyone (0.53-0.71 against 0.69-0.98
+for every other condition) and SuperSimpleNet keeps the lead there, but **its lead shrinks by more than the
+others gain**: 0.791 under nominal-only training against 0.712 here, while the other three
+all improve. Training on the dark frames makes SuperSimpleNet *worse* at them. Nothing in
+the condition breakdown explains that, and it is not interval noise — it is consistent on
+all three cameras.
+
+**`supervised_nominal` and `supervised_all`** — SuperSimpleNet only,
+`--set supervised=true`, adding NOK training passages to the two one-class splits
+respectively. Same OK passages, same test set; the splits differ only in supervision, by
+design, which is what makes the comparison below a controlled one.
+
+| Method | frame AUROC | pixel AUROC | PRO | view AUROC |
+|---|---:|---:|---:|---:|
+| SuperSimpleNet (mean of 3) | 0.822 | 0.880 | 0.589 | 0.777 |
+
+| Method | frame AUROC | pixel AUROC | PRO | view AUROC |
+|---|---:|---:|---:|---:|
+| SuperSimpleNet (mean of 3) | 0.880 | 0.900 | 0.649 | 0.917 |
+
+Per condition, then per camera, `supervised_nominal` first:
+
+| Method | closed_shutter | half_closed_shutter | inc_speed | nominal | with_background_objects |
+|---|---|---|---|---|---|
+| SuperSimpleNet | 0.965 | 0.929 | 0.998 | 0.832 | 0.763 |
+
+| Method | closed_shutter | half_closed_shutter | inc_speed | nominal | with_background_objects |
+|---|---|---|---|---|---|
+| SuperSimpleNet | 0.945 | 0.933 | 0.993 | 0.848 | 0.928 |
+
+| Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC | passage AUROC | ceiling |
+|---|---|---:|---:|---:|---:|---:|---:|
+| SuperSimpleNet | camera_0 | 0.861 [0.74, 0.95] | 0.873 | 0.574 | 0.886 [0.67, 1.00] | 0.880 [0.61, 1.00] | 0.975 |
+| SuperSimpleNet | camera_1 | 0.805 [0.68, 0.93] | 0.857 | 0.554 | 0.698 [0.38, 1.00] | 0.890 [0.64, 1.00] | 0.950 |
+| SuperSimpleNet | camera_2 | 0.800 [0.67, 0.91] | 0.911 | 0.640 | 0.746 [0.39, 1.00] | 0.810 [0.39, 1.00] | 0.975 |
+
+| Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC | passage AUROC | ceiling |
+|---|---|---:|---:|---:|---:|---:|---:|
+| SuperSimpleNet | camera_0 | 0.883 [0.81, 0.95] | 0.918 | 0.687 | 0.947 [0.80, 1.00] | 1.000 [1.00, 1.00] † | 0.975 |
+| SuperSimpleNet | camera_1 | 0.858 [0.73, 0.96] | 0.844 | 0.508 | 0.865 [0.64, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| SuperSimpleNet | camera_2 | 0.900 [0.83, 0.95] | 0.939 | 0.753 | 0.939 [0.79, 1.00] | 1.000 [1.00, 1.00] † | 0.975 |
+
+* **Supervision is worth far more with the conditions than without them.** Against its
+  one-class counterpart, `supervised_nominal` buys **+0.024** view AUROC and
+  `supervised_all` buys **+0.113**. Labels and condition diversity are not two independent
+  improvements: knowing which frames are defective is most useful when the training set
+  also shows what a *non*-defect looks like under five conditions. This is the strongest
+  argument in the benchmark for shipping the condition axis rather than a nominal-only set.
+* **`half_closed_shutter` is solved by supervision — 0.712 unsupervised, 0.929 / 0.933
+  with labels.** The hardest condition for every one-class method stops being hard the
+  moment the model is told which frames are defective. Worth stating precisely: the
+  lighting drop does not destroy the evidence, it destroys a *one-class* model's ability to
+  tell the evidence from the lighting.
+* **`supervised_all` exhausts the passage unit.** 1.000 on all three cameras, above every
+  ceiling. There is nothing left to measure there, which makes passage AUROC useless for
+  ranking supervised methods on this dataset and pushes the question down to frame and
+  pixel level — where the same run scores 0.880 and 0.900, and PRO is 0.649.
+* **One number goes the wrong way**: `supervised_nominal` camera_1 view AUROC is 0.698
+  against 0.778 for one-class training on the same camera. It is the only camera that
+  drops, and camera_1 is the confounded one — the camera whose passage AUROC sits above its
+  ceiling for three of four methods. A plausible reading is that supervision removes the
+  object-novelty shortcut that was inflating it, which would make 0.698 the more honest
+  number rather than a worse one. Not established: the interval on it ([0.38, 1.00]) is far
+  too wide to carry that, and it wants the identity control of "Object novelty versus the
+  defect" below run on both splits.
 
 ### Looking at what failed — `app/results_explorer.py`
 

@@ -9,6 +9,7 @@ from conveyorad.metrics import (
     PixelAccumulator,
     ScoreHistogram,
     average_precision,
+    bootstrap_auroc_ci,
     connected_components,
     roc_auc,
 )
@@ -193,3 +194,46 @@ def test_pixel_accumulator_matches_exact_metrics():
     assert result.auroc == pytest.approx(roc_auc(scores, labels), abs=1e-4)
     assert result.ap == pytest.approx(average_precision(scores, labels), abs=1e-3)
     assert 0.0 < result.pro < 1.0
+
+
+def test_bootstrap_interval_brackets_the_point_estimate():
+    rng = np.random.default_rng(0)
+    labels = np.r_[np.zeros(20, int), np.ones(20, int)]
+    scores = np.r_[rng.normal(0, 1, 20), rng.normal(1.2, 1, 20)]
+
+    lo, hi = bootstrap_auroc_ci(scores, labels, n=500)
+    point = roc_auc(scores, labels)
+    assert 0.0 <= lo < point < hi <= 1.0
+
+
+def test_bootstrap_is_deterministic_for_a_seed():
+    labels = np.r_[np.zeros(15, int), np.ones(15, int)]
+    scores = np.linspace(0, 1, 30)
+    assert bootstrap_auroc_ci(scores, labels, n=200, seed=3) == bootstrap_auroc_ci(
+        scores, labels, n=200, seed=3
+    )
+
+
+def test_clustering_widens_the_interval():
+    """The point of the cluster argument: repeated members are not extra evidence.
+
+    Ten passages of eight near-identical frames carry ten passages' worth of information,
+    not eighty. Resampling frames independently would report an interval about sqrt(8)
+    narrower than the data supports, which is the failure this guards.
+    """
+    rng = np.random.default_rng(1)
+    scores, labels, clusters = [], [], []
+    for passage in range(10):
+        level = rng.normal(0.6 * (passage % 2), 0.7)
+        scores += list(level + rng.normal(0, 0.02, 8))
+        labels += [passage % 2] * 8
+        clusters += [f"p{passage}"] * 8
+
+    naive = bootstrap_auroc_ci(scores, labels, n=800)
+    clustered = bootstrap_auroc_ci(scores, labels, clusters, n=800)
+    assert (clustered[1] - clustered[0]) > 2 * (naive[1] - naive[0])
+
+
+def test_bootstrap_returns_none_when_auroc_does():
+    assert bootstrap_auroc_ci([0.1, 0.2, 0.3], [1, 1, 1], n=100) is None
+    assert bootstrap_auroc_ci([0.1, 0.2], [0, 1], n=0) is None

@@ -38,7 +38,7 @@ import argparse
 import json
 import sys
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -46,8 +46,15 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from conveyorad.index import CAMERAS
-from conveyorad.metrics import roc_auc
-from conveyorad.predictions import predictions_dirname, read_records
+from conveyorad.metrics import BOOTSTRAP_DRAWS, bootstrap_auroc_ci, roc_auc
+from conveyorad.predictions import (
+    frame_arrays,
+    passage_units,
+    pooled_arrays,
+    predictions_dirname,
+    read_records,
+    view_units,
+)
 
 METHODS = ("patchcore", "efficientad", "supersimplenet", "dinomaly")
 
@@ -109,53 +116,17 @@ def load_method(
 
 
 # --------------------------------------------------------------------------- units
-
-
-def frame_arrays(records: Sequence[dict]) -> tuple[np.ndarray, np.ndarray]:
-    """Image level: the label is the frame's own mask, never the OK/NOK folder."""
-    return (
-        np.array([r["score"] for r in records], dtype=np.float64),
-        np.array([r["y"] for r in records], dtype=int),
-    )
-
-
-def group_scores(
-    records: Sequence[dict], key: Callable[[dict], object], label: Callable[[list[dict]], int]
-) -> tuple[dict[object, np.ndarray], dict[object, int]]:
-    grouped: dict[object, list[dict]] = defaultdict(list)
-    for r in records:
-        grouped[key(r)].append(r)
-    scores = {k: np.array([r["score"] for r in v], dtype=np.float64) for k, v in grouped.items()}
-    labels = {k: label(v) for k, v in grouped.items()}
-    return scores, labels
-
-
-def view_units(records: Sequence[dict]):
-    """View level: does this camera ever see the defect during the passage?"""
-    return group_scores(
-        records,
-        key=lambda r: (r["passage"], r["camera"]),
-        label=lambda rs: int(any(r["y"] for r in rs)),
-    )
-
-
-def passage_units(records: Sequence[dict]):
-    """Passage level: is this part defective? The label is the folder, not any mask."""
-    return group_scores(
-        records,
-        key=lambda r: r["passage"],
-        label=lambda rs: int(rs[0]["passage_y"]),
-    )
+#
+# ``frame_arrays``, ``view_units``, ``passage_units`` and ``pooled_arrays`` live in
+# :mod:`conveyorad.predictions`, beside the dump format they parse, so this sweep and
+# ``backfill_intervals.py`` rebuild the units the same way.
 
 
 def pooled_auroc(
     scores: dict[object, np.ndarray], labels: dict[object, int], pooler: Callable
 ) -> float | None:
-    keys = sorted(scores, key=str)
-    return roc_auc(
-        np.array([pooler(scores[k]) for k in keys]),
-        np.array([labels[k] for k in keys]),
-    )
+    pooled, y, _ = pooled_arrays(scores, labels, pooler)
+    return roc_auc(pooled, y)
 
 
 # --------------------------------------------------------------------------- bootstrap
@@ -168,26 +139,9 @@ def bootstrap_ci(
     n: int,
     seed: int = 0,
 ) -> tuple[float, float] | None:
-    """Percentile interval over resampled units.
-
-    Units, not frames: the frames of one passage are one observation of one physical part,
-    and resampling them would treat 33 views of the same defect as 33 independent trials.
-    """
-    if n <= 0:
-        return None
-    keys = sorted(scores, key=str)
-    pooled = np.array([pooler(scores[k]) for k in keys])
-    y = np.array([labels[k] for k in keys])
-    rng = np.random.default_rng(seed)
-    draws = []
-    for _ in range(n):
-        idx = rng.integers(0, len(keys), len(keys))
-        value = roc_auc(pooled[idx], y[idx])
-        if value is not None:
-            draws.append(value)
-    if not draws:
-        return None
-    return float(np.percentile(draws, 2.5)), float(np.percentile(draws, 97.5))
+    """Interval on a pooled unit-level AUROC — see :func:`bootstrap_auroc_ci`."""
+    pooled, y, clusters = pooled_arrays(scores, labels, pooler)
+    return bootstrap_auroc_ci(pooled, y, clusters, n=n, seed=seed)
 
 
 # --------------------------------------------------------------------------- fusion
@@ -259,7 +213,8 @@ def verify(run_dir: Path, method: str, split: str, dumps: dict[str, list[dict]])
             problems.append(f"{method}/{camera}: no result.json to verify against")
             continue
         result = json.loads(path.read_text())
-        checks = [("frame", roc_auc(*frame_arrays(records)), result["frame"]["all"]["auroc"])]
+        frame_scores, frame_labels, _ = frame_arrays(records)
+        checks = [("frame", roc_auc(frame_scores, frame_labels), result["frame"]["all"]["auroc"])]
         for unit, builder in (("view", view_units), ("passage", passage_units)):
             scores, labels = builder(records)
             for name in ("max", "mean", "top5"):
@@ -389,7 +344,7 @@ def main() -> int:
         help="also score the z-scored fusion rules, using the val-partition dumps "
         "(dump_predictions.py --partition val)",
     )
-    ap.add_argument("--bootstrap", type=int, default=1000, help="0 to skip")
+    ap.add_argument("--bootstrap", type=int, default=BOOTSTRAP_DRAWS, help="0 to skip")
     ap.add_argument("--no-verify", action="store_true")
     ap.add_argument("--out", default=None, help="write the markdown here as well as stdout")
     args = ap.parse_args()

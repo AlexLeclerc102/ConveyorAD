@@ -29,7 +29,7 @@ grades the map of a single frame rather than the pooled 1.1e10-pixel average.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -315,6 +315,78 @@ def read_records(predictions_dir: str | Path) -> Iterator[dict]:
 def read_meta(predictions_dir: str | Path) -> dict:
     path = Path(predictions_dir) / _META_FILE
     return json.loads(path.read_text()) if path.exists() else {}
+
+
+# ---------------------------------------------------------------------------------
+# rebuilding the evaluation units from a dump
+# ---------------------------------------------------------------------------------
+#
+# :mod:`conveyorad.evaluate` builds frame, view and passage units while a model runs; these
+# rebuild the same three from a dump, so a pooling sweep, a fusion rule or a confidence
+# interval can be recomputed offline in seconds rather than by replaying a GPU pass. The
+# label rules must match the harness exactly — frame label from the mask, view label from
+# any frame of that camera, passage label from the OK/NOK folder — which is what
+# ``pooling_sweep.py --verify`` checks against each run's ``result.json`` before reporting.
+
+
+def frame_arrays(records: Sequence[dict]) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Image level: the label is the frame's own mask, never the OK/NOK folder.
+
+    The third return is each frame's passage, the cluster an interval has to resample.
+    """
+    return (
+        np.array([r["score"] for r in records], dtype=np.float64),
+        np.array([r["y"] for r in records], dtype=int),
+        [r["passage"] for r in records],
+    )
+
+
+def group_scores(
+    records: Sequence[dict],
+    key: Callable[[dict], object],
+    label: Callable[[list[dict]], int],
+) -> tuple[dict[object, np.ndarray], dict[object, int]]:
+    grouped: dict[object, list[dict]] = {}
+    for r in records:
+        grouped.setdefault(key(r), []).append(r)
+    scores = {k: np.array([r["score"] for r in v], dtype=np.float64) for k, v in grouped.items()}
+    labels = {k: label(v) for k, v in grouped.items()}
+    return scores, labels
+
+
+def view_units(records: Sequence[dict]):
+    """View level: does this camera ever see the defect during the passage?"""
+    return group_scores(
+        records,
+        key=lambda r: (r["passage"], r["camera"]),
+        label=lambda rs: int(any(r["y"] for r in rs)),
+    )
+
+
+def passage_units(records: Sequence[dict]):
+    """Passage level: is this part defective? The label is the folder, not any mask."""
+    return group_scores(
+        records,
+        key=lambda r: r["passage"],
+        label=lambda rs: int(rs[0]["passage_y"]),
+    )
+
+
+def pooled_arrays(
+    scores: dict[object, np.ndarray], labels: dict[object, int], pooler: Callable
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """One score per unit, with the passage each unit belongs to.
+
+    A view key is ``(passage, camera)`` and a passage key is the passage itself, so the
+    cluster is the first element either way — which matters for a fused run, where one
+    passage contributes three views.
+    """
+    keys = sorted(scores, key=str)
+    return (
+        np.array([pooler(scores[k]) for k in keys]),
+        np.array([labels[k] for k in keys]),
+        [k[0] if isinstance(k, tuple) else k for k in keys],
+    )
 
 
 def load_frame(predictions_dir: str | Path, record: dict) -> np.ndarray | None:

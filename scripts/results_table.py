@@ -44,6 +44,21 @@ def fmt(x) -> str:
     return "–" if x is None else f"{x:.3f}"
 
 
+def interval(node: dict | None) -> str:
+    """``[lo, hi]`` at two decimals, or empty when the run predates intervals.
+
+    Two decimals on the bounds and three on the point estimate is deliberate: the bounds
+    are ±0.1-wide on 25 passages, so a third decimal on them is noise dressed as precision.
+    """
+    ci = (node or {}).get("auroc_ci")
+    return "" if not ci else f" [{ci[0]:.2f}, {ci[1]:.2f}]"
+
+
+def coarse_node(result: dict, unit: str) -> dict | None:
+    """The ``all`` group at ``view`` or ``passage``, under the pooler the run reported."""
+    return result[unit].get(result["pooling"], {}).get("all")
+
+
 def coarse_auroc(result: dict, unit: str) -> float | None:
     """AUROC at ``view`` or ``passage``, under the pooler the run actually reported.
 
@@ -51,7 +66,7 @@ def coarse_auroc(result: dict, unit: str) -> float | None:
     scored at both units on every run, so the view number needs no rescoring — just the
     right key.
     """
-    group = result[unit].get(result["pooling"], {}).get("all")
+    group = coarse_node(result, unit)
     return group["auroc"] if group else None
 
 
@@ -82,9 +97,15 @@ def headline_table(runs: dict, protocol: str) -> str:
             values[key] = sum(found) / len(found) if found else None
         coarse = [a for a in (coarse_auroc(r, unit) for r in results.values()) if a is not None]
         label = f"{method} (mean of 3)" if protocol == "per-camera" else method
+        # An interval belongs to one measurement. A mean of three per-camera runs is three
+        # models on three sets of units, so the per-camera table carries the widths instead.
+        only = next(iter(results.values())) if len(results) == 1 else None
+        band = interval(coarse_node(only, unit)) if only else ""
+        frame_band = interval(only["frame"]["all"]) if only else ""
         lines.append(
-            f"| {label} | {fmt(values['frame_auroc'])} | {fmt(values['pixel_auroc'])} |"
-            f" {fmt(values['pro'])} | {fmt(sum(coarse) / len(coarse) if coarse else None)} |"
+            f"| {label} | {fmt(values['frame_auroc'])}{frame_band} |"
+            f" {fmt(values['pixel_auroc'])} |"
+            f" {fmt(values['pro'])} | {fmt(sum(coarse) / len(coarse) if coarse else None)}{band} |"
         )
     return "\n".join(lines)
 
@@ -106,10 +127,13 @@ def per_camera_table(runs: dict) -> str:
             if result is None:
                 continue
             head = result["headline"]
+            view, passage = coarse_node(result, "view"), coarse_node(result, "passage")
             lines.append(
-                f"| {method} | {camera} | {fmt(head['frame_auroc'])} |"
+                f"| {method} | {camera} | {fmt(head['frame_auroc'])}"
+                f"{interval(result['frame']['all'])} |"
                 f" {fmt(head['pixel_auroc'])} | {fmt(head['pro'])} |"
-                f" {fmt(coarse_auroc(result, 'view'))} | {fmt(head['passage_auroc'])} |"
+                f" {fmt(coarse_auroc(result, 'view'))}{interval(view)} |"
+                f" {fmt(head['passage_auroc'])}{interval(passage)} |"
                 f" {ORACLE_PASSAGE_CEILING[camera]:.3f} |"
             )
     return "\n".join(lines)

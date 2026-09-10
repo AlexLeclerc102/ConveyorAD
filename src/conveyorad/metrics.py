@@ -61,6 +61,72 @@ def _mid_ranks(sorted_scores: np.ndarray) -> np.ndarray:
     return ((starts + ends + 2) / 2.0)[group]  # mean of the run's 1-based ranks
 
 
+#: Resamples behind an interval. 2 000 is well past where the percentile endpoints stop
+#: moving at this sample size, and the whole thing costs milliseconds on 25 units.
+BOOTSTRAP_DRAWS = 2000
+
+
+def bootstrap_auroc_ci(
+    scores,
+    labels,
+    clusters=None,
+    *,
+    n: int = BOOTSTRAP_DRAWS,
+    seed: int = 0,
+    alpha: float = 0.05,
+) -> tuple[float, float] | None:
+    """Percentile bootstrap interval for :func:`roc_auc`, resampling whole clusters.
+
+    **Why any interval at all.** The test set is 5 OK and 20 NOK passages, so a passage
+    AUROC is a rank statistic over 100 pairs: its resolution is 0.01 and a 0.05 difference
+    is five swapped pairs. A table of three-decimal AUROCs implies a precision the data
+    does not have, and the honest fix is to publish the width alongside the number.
+
+    **Why clusters.** ``clusters`` labels which observations are one draw from the
+    population — the passage, not the frame. The 33 frames of one passage are 33 views of
+    one physical part under one condition; resampling them independently would treat them
+    as 33 trials and shrink the interval by roughly the square root of that, which is how a
+    frame-level AUROC comes to look ten times better determined than it is. Passing
+    ``None`` makes every observation its own cluster, which is correct only when the units
+    already are independent (a view- or passage-level score).
+
+    **What it still overstates.** The right unit is arguably the physical *part* — 25
+    passages are about six objects — but the test split has three object groups, too few to
+    resample. So passages are the finest defensible unit and these intervals are optimistic
+    to that extent. Say so wherever they are published.
+
+    Returns ``None`` when the statistic is undefined (one class absent, no draws, ``n`` of
+    zero), matching :func:`roc_auc`.
+    """
+    if n <= 0:
+        return None
+    scores = np.asarray(scores, dtype=np.float64)
+    labels = np.asarray(labels).astype(int)
+    if roc_auc(scores, labels) is None:
+        return None
+
+    if clusters is None:
+        members = [np.array([i]) for i in range(scores.size)]
+    else:
+        order: dict[object, list[int]] = {}
+        for i, key in enumerate(clusters):
+            order.setdefault(key, []).append(i)
+        members = [np.asarray(v) for v in order.values()]
+
+    rng = np.random.default_rng(seed)
+    draws = []
+    for _ in range(n):
+        picked = rng.integers(0, len(members), len(members))
+        idx = np.concatenate([members[j] for j in picked])
+        value = roc_auc(scores[idx], labels[idx])
+        if value is not None:
+            draws.append(value)
+    if not draws:
+        return None
+    lo, hi = 100 * alpha / 2, 100 * (1 - alpha / 2)
+    return float(np.percentile(draws, lo)), float(np.percentile(draws, hi))
+
+
 def average_precision(scores, labels) -> float | None:
     """Average precision, the step-wise sum ``sum_k (R_k - R_{k-1}) * P_k``.
 
