@@ -1318,10 +1318,63 @@ and 8, and the rig is gone) or a placement-invariant statistic — the obvious c
 being whether the anomaly map's peak lands on the ink dots, which `peak_in_gt` already
 records per frame in every dump.
 
-So: read the 3.5× as an **order-of-magnitude claim supported by a converging second
-measurement** — camera_1's passage AUROC exceeds its own 0.950 oracle ceiling for three of
-the four methods (§9), which needs no part pair and no placement assumption — rather than
-as a measurement of the defect signal to two decimal places.
+So: read the 3.5× as an **order-of-magnitude claim**, not a measurement of the defect
+signal to two decimal places.
+
+#### The placement-invariant answer
+
+The step between two passages cannot be rescued, but the question it was asked to settle
+can be answered another way. Every quantity below is computed **inside a single frame**,
+ranking that frame's defect pixels against its own object pixels, so nothing in it can be
+moved by where the part sat, how it was rotated, or what the frame's overall score was. A
+model that separates the test set purely by recognising an unseen object scores 0.500 here
+however large its score gap is. `scripts/defect_response.py` computes it from the dumps.
+
+Part 8's ink dots — the identity-controlled half of the pair, on the same passages:
+
+| method | camera | pixel AUROC, `one_class_nominal` | peak in GT | lift over chance | pixel AUROC, `one_class_all_conditions` |
+|---|---|---:|---:|---:|---:|
+| Dinomaly | camera_0 | 0.947 [0.92, 0.97] | 0.553 | 54.9× | 0.949 [0.92, 0.97] |
+| Dinomaly | camera_1 | 0.844 [0.82, 0.87] | 0.175 | 24.0× | 0.850 [0.83, 0.87] |
+| Dinomaly | camera_2 | 0.962 [0.95, 0.97] | 0.407 | 45.9× | 0.959 [0.94, 0.97] |
+| EfficientAD | camera_0 | 0.939 [0.92, 0.96] | 0.777 | 77.0× | 0.924 [0.90, 0.96] |
+| EfficientAD | camera_1 | 0.743 [0.70, 0.78] | 0.058 | 8.0× | 0.761 [0.72, 0.79] |
+| EfficientAD | camera_2 | 0.919 [0.89, 0.95] | 0.681 | 76.9× | 0.916 [0.89, 0.94] |
+| PatchCore | camera_0 | 0.946 [0.92, 0.97] | 0.521 | 51.7× | 0.930 [0.89, 0.96] |
+| PatchCore | camera_1 | 0.739 [0.68, 0.77] | 0.158 | 21.7× | 0.780 [0.71, 0.83] |
+| PatchCore | camera_2 | 0.915 [0.88, 0.95] | 0.549 | 62.0× | 0.934 [0.92, 0.95] |
+| SuperSimpleNet | camera_0 | 0.920 [0.88, 0.95] | 0.330 | 32.7× | 0.917 [0.89, 0.94] |
+| SuperSimpleNet | camera_1 | 0.741 [0.68, 0.79] | 0.167 | 22.8× | 0.654 [0.60, 0.69] |
+| SuperSimpleNet | camera_2 | 0.890 [0.85, 0.92] | 0.154 | 17.4× | 0.895 [0.87, 0.92] |
+
+`peak in GT` is whether the map's argmax landed on the dots; its chance rate is the dots'
+share of the object, about 1 %, so `lift` is the ratio of the two.
+
+**The models do find the defect.** Every one of the 24 runs is far above chance, at 8× to
+86× on the peak and with per-frame pixel AUROC intervals nowhere near 0.500, and the second
+split reproduces the first almost exactly. That settles what the part 7 → part 8 step could
+not: the response to the ink dots is real, and it is not placement.
+
+**What is weak is the step from that response to the image score.** The same ink dots that
+every map ranks at 0.74-0.96 within the frame move the mean frame score by +0.031 averaged
+over the twelve runs — less than the 0.043-0.069 that placement alone moves it. So the earlier finding survives in a
+sharper and more useful form: **the defect evidence is there in the map and mostly does not
+survive being reduced to one number per frame.** That is a scoring and aggregation failure,
+not a detection failure, and it is the same theme as §8's pooling result one level down.
+
+**camera_1 is worst at localising the dots for all four methods, on both splits** — 8 of 8,
+at 0.65-0.85 against 0.89-0.96 for the other two cameras. camera_1 is also the camera whose
+*passage* AUROC is 1.000 for three of the four methods, above its own 0.950 oracle ceiling.
+The camera that ranks passages perfectly is the one that finds the defect worst. That is the
+object-novelty shortcut caught from the other side, with no part pair and no placement
+assumption anywhere in it — and it is why the identity leg of this section stands on firmer
+ground than the defect leg ever did.
+
+One class is localised much worse than the rest: `broken_terminal_slot` sits at 0.62-0.91
+pixel AUROC, and its peak lands on the defect **exactly never** in 5 of the 12 runs
+(PatchCore and SuperSimpleNet on camera_1 and camera_2, EfficientAD on camera_1). It is also the hardest class at frame level
+(§9). A map that ranks the defect above background but never peaks there is a specific,
+diagnosable failure, and it is the one to point a Phase 5 method at.
 
 This is a property of the benchmark, not a bug in the method: grouping by physical object
 is required to stop defect leakage (§6.2), and with six objects there is no way to have
