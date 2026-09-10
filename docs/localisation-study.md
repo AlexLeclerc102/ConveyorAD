@@ -268,6 +268,14 @@ Dinomaly's own maps falls from 55.0 % to 7.2 % of the gap for `ink_mark` on came
 top-k mean is not merely more stable than the max; it converts several times more of the
 defect's evidence into score.
 
+**The slot's raw `dscore` is about one quantisation step of the stored map (0.00053 against
+0.00055), and that is not the objection it looks like.** Both terms are computed from the
+same stored map, so the 38 of 42 pixels the two sets share are bit-identical and cancel
+exactly; only the 4 defect pixels and the 4 that replace them carry error, divided by k=42.
+The residual is at most ~10 % of the measured value and typically ~2 %. What the coincidence
+does say is that the slot's whole contribution to the score is the size of the dump's
+storage resolution, which is another way of stating the finding.
+
 Two things the table will not support:
 
 * **`of gap` is comparable across classes within a run, not across runs.** Its denominator
