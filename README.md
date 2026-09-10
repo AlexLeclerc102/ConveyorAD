@@ -1273,11 +1273,55 @@ controls identity exactly. On camera_1, `nominal`, full-object frames:
 An identity AUROC of 0.785 between two groups that both show no defect is most of what the
 0.776 headline frame AUROC on this camera is made of.
 
-Two limits on that number. The defect term is measured on the **ink dots** specifically,
-which are the smallest defect class; a missing screw or a broken terminal slot may well be
-more detectable, and this pair is the only one where object identity can be held fixed. And
-it is one method on one camera — `scripts/diagnose_identity.py` reruns it for any method,
+**Three limits on that number, and the third is the serious one.**
+
+*The defect term is measured on the ink dots*, the smallest defect class. A missing screw
+or a broken terminal slot may well be more detectable, and this pair is the only one where
+object identity can be held fixed at all.
+
+*It is one method on one camera.* `scripts/diagnose_identity.py` reruns it for any method,
 camera or split.
+
+*Neither step controls where the part sat on the belt.* Parts are placed by hand, so parts
+7 and 8 are not two states of one recording — they are two separate passages, differing in
+position and rotation as well as in the two ink dots. Both parts happen to have been
+recorded **twice** under `nominal`, which makes that nuisance measurable: two passages of
+the same part in the same defect state differ by placement alone. Over the twelve
+method × camera runs of `one_class_nominal`, in mean frame score:
+
+| quantity | mean | range |
+|---|---:|---|
+| placement, part 7 (2 passages, same defect state) | 0.069 | 0.005 – 0.180 |
+| placement, part 8 (2 passages, same defect state) | 0.043 | 0.006 – 0.087 |
+| **defect step**, part 7 → part 8 | **0.031** | 0.004 – 0.102 |
+| **identity step**, OK test → part 7 | **0.054** | 0.010 – 0.107 |
+
+`one_class_all_conditions` replicates it on twelve more runs — floors 0.085 and 0.051
+against a defect step of 0.037, which goes *negative* on one of them.
+`scripts/placement_floor.py` prints both tables from the dumps, with no model reloading.
+
+**The defect step is smaller on average than the placement floor**, and clears both floors
+in only 3 of the 12 runs; the identity step clears them in 3 of 12 as well. PatchCore on
+camera_1 — the row in the table above — is one of the clean ones, its floors being 0.005
+and 0.011 against a 0.026 defect step, which is why that row reads as cleanly as it does.
+It is not representative.
+
+Two things follow, and the second is the one that changes plans. The floor rests on two
+passages per part, so it is a crude estimate and the comparison above is somewhat harsh —
+each step averages two passages a side, so its own noise is about a factor √2 smaller than
+the raw gap between them. And **running the diagnostic on more methods does not fix this**:
+every method and every camera scores the *same four passages*, so a placement draw that
+flatters part 8 flatters it for all of them. More runs sharpen the estimate of the model's
+response; they cannot average away a nuisance that is common to every run. Separating the
+defect from placement needs either passages that do not exist (more recordings of parts 7
+and 8, and the rig is gone) or a placement-invariant statistic — the obvious candidate
+being whether the anomaly map's peak lands on the ink dots, which `peak_in_gt` already
+records per frame in every dump.
+
+So: read the 3.5× as an **order-of-magnitude claim supported by a converging second
+measurement** — camera_1's passage AUROC exceeds its own 0.950 oracle ceiling for three of
+the four methods (§9), which needs no part pair and no placement assumption — rather than
+as a measurement of the defect signal to two decimal places.
 
 This is a property of the benchmark, not a bug in the method: grouping by physical object
 is required to stop defect leakage (§6.2), and with six objects there is no way to have
@@ -1285,7 +1329,8 @@ unseen defects on seen objects. Three ways to read a one-class result honestly:
 
 * report the **`view` unit**, which does not reward recognising a part on which the camera
   cannot see a defect;
-* quote the **part 7 → part 8 comparison** as the identity-controlled defect signal;
+* quote the **part 7 → part 8 comparison** as the identity-controlled defect signal, with
+  its placement floor beside it — `diagnose_identity.py` now prints both;
 * prefer the **supervised splits** for claims about defect detection specifically, since
   their training sets contain defects rather than only nominal parts.
 
