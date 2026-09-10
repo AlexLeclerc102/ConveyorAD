@@ -7,9 +7,15 @@ part. This builds a frame from the mask: centroid for translation, the mask's pr
 axes for rotation, the spread along each axis for scale. Frames whose mask touches the
 image border are dropped outright, because a clipped mask moves the centroid and the axes.
 
-Sign ambiguity of the axes is resolved by the mask's own skew along each axis, which is
-stable for an asymmetric part and is what makes "the same end of the connector" mean the
-same thing across passages.
+**The axes have to be made stable along a passage, and the mask's own skew is not enough.**
+An eigenvector is defined up to sign, and the major/minor labelling swaps whenever the two
+eigenvalues come close — both happen frame to frame as the part enters, rotates slightly and
+leaves, and a flip mirrors every coordinate measured in that frame. Skew alone was used
+first and flips often (the run prints how often). So each passage is now aligned
+sequentially: a frame's axes are matched to the previous frame's by choosing the
+permutation and signs that maximise agreement, and only the first frame of a passage is
+resolved by skew. Distances to the defect were never affected by a sign flip, but the
+per-axis means and spreads were.
 
 Coordinates are in units of one standard deviation of the mask along that axis: roughly
 [-1.7, 1.7] over the part, 0 at its centroid.
@@ -40,6 +46,23 @@ for p in index_dataset(default_data_root()):
     for cam, v in p.views.items():
         for f in v.frames:
             by_id[f"{p.key}/{cam}/{f.image.stem}"] = f
+
+
+def align(axes, scales, reference):
+    """Match ``axes`` to ``reference`` by permutation and sign — the flip fix.
+
+    Returns the aligned axes, the matching scales, and whether anything moved.
+    """
+    best, best_score = None, -np.inf
+    for order in ((0, 1), (1, 0)):
+        for sa in (1, -1):
+            for sb in (1, -1):
+                cand = np.array([axes[order[0]] * sa, axes[order[1]] * sb])
+                score = float((cand * reference).sum())
+                if score > best_score:
+                    best, best_score, best_order = cand, score, order
+    moved = best_order != (0, 1) or not np.allclose(best, axes)
+    return best, scales[list(best_order)], moved
 
 
 def object_frame(mask):
@@ -74,7 +97,9 @@ for cam in ("camera_0", "camera_1", "camera_2"):
     d = Path(args.run_dir) / method / split / "per-camera" / cam / "predictions"
     if not (d / "predictions.jsonl").exists():
         continue
-    groups, offsets = defaultdict(list), defaultdict(list)
+    groups, offsets, endness = defaultdict(list), defaultdict(list), defaultdict(list)
+    previous_axes: dict[str, np.ndarray] = {}
+    flips = [0, 0]
     for r in read_records(d):
         f = by_id.get(r["id"])
         amap = load_frame(d, r)
@@ -84,6 +109,14 @@ for cam in ("camera_0", "camera_1", "camera_2"):
         oframe = object_frame(mask)
         if oframe is None:
             continue
+        centre_, axes_, scales_ = oframe
+        reference = previous_axes.get(r["passage"])
+        if reference is not None:
+            axes_, scales_, moved = align(axes_, scales_, reference)
+            flips[0] += int(moved)
+            flips[1] += 1
+        previous_axes[r["passage"]] = axes_
+        oframe = (centre_, axes_, scales_)
         sy, sx = amap.shape[0] / mask.shape[0], amap.shape[1] / mask.shape[1]
         small = (
             np.asarray(
@@ -99,6 +132,16 @@ for cam in ("camera_0", "camera_1", "camera_2"):
         peak = to_object((px / sx, py / sy), oframe)
         key = "OK" if r["passage_label"] == "OK" else f"NOK part {r['part_id']}"
         groups[key].append(peak)
+        # How far along the part's long axis the peak sits, as a percentile of every object
+        # pixel in that same frame. 0.50 is what a peak landing anywhere on the part gives;
+        # near 1.00 means the peak is at one of the two ends, which is where the loose
+        # metallic screws are. Scored per frame, so it needs no cross-passage sign
+        # agreement, and the object's own shape is the null.
+        ys_o, xs_o = np.nonzero(mask)
+        step_o = max(1, ys_o.size // 20000)
+        pix = np.c_[xs_o[::step_o], ys_o[::step_o]].astype(float)
+        along = np.abs((pix - oframe[0]) @ oframe[1][0] / oframe[2][0])
+        endness[key].append(float((along <= abs(peak[0])).mean()))
         if r.get("gt_px", 0) > 0 and f.anomaly_mask is not None:
             t = np.asarray(Image.open(f.anomaly_mask)) > 0
             if t.ndim == 3:
@@ -115,13 +158,25 @@ for cam in ("camera_0", "camera_1", "camera_2"):
                 nearest = float(np.hypot(*(gt_all - peak).T).min())
                 offsets[key].append((nearest, gt, peak))
 
+    share = 100 * flips[0] / max(1, flips[1])
     print(f"\n=== {cam} — peak in object frame (SD units along the mask's own axes)")
+    print(
+        f"    axes realigned against the previous frame on {share:.0f}% of frames "
+        f"({flips[0]}/{flips[1]}) — that many would have been flipped or transposed"
+    )
     print(f"{'group':22} {'n':>5} {'major':>16} {'minor':>16}")
     for k in sorted(groups):
         a = np.array(groups[k])
         print(
             f"{k:22} {len(a):5d} {a[:, 0].mean():7.2f} +-{a[:, 0].std():5.2f} "
             f"{a[:, 1].mean():7.2f} +-{a[:, 1].std():5.2f}"
+        )
+    print(f"  {'group':22} {'peak position along the long axis, percentile of object pixels':>10}")
+    for k in sorted(endness):
+        e = np.array(endness[k])
+        print(
+            f"  {k:22} n={len(e):4d}  mean {e.mean():.2f}  median {np.median(e):.2f}  "
+            f"in the outer fifth of the part: {100 * (e >= 0.80).mean():.0f}% of frames"
         )
     for k in sorted(offsets):
         near = np.array([n for n, _, _ in offsets[k]])

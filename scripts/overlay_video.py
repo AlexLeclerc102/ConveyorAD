@@ -76,16 +76,28 @@ def contour(canvas, mask: np.ndarray, colour, thickness=2) -> None:
     cv2.drawContours(canvas, found, -1, colour, thickness)
 
 
-def heat(amap: np.ndarray, inside: np.ndarray, shape) -> np.ndarray:
-    """The map as a colour image, scaled to its own range *inside the object*."""
-    values = amap[inside] if inside.any() else amap
-    lo, hi = float(values.min()), float(values.max())
+def heat(amap: np.ndarray, inside: np.ndarray, shape, span=None) -> np.ndarray:
+    """The map as a colour image.
+
+    ``span`` is a **shared** (lo, hi) across every frame in the video, which is the only
+    way the colours mean the same thing in a normal passage and a defective one. The stored
+    maps support this: each is quantised per frame, but ``map_vmin``/``map_vmax`` travel
+    with it and :func:`load_frame` puts it back on the method's own score scale, so values
+    are comparable frame to frame. Passing ``None`` restores the per-frame stretch, which
+    shows the *shape* of one map at the cost of every cross-frame comparison — a normal part
+    then looks exactly as hot as a defective one.
+    """
+    if span is None:
+        values = amap[inside] if inside.any() else amap
+        lo, hi = float(values.min()), float(values.max())
+    else:
+        lo, hi = span
     norm = np.clip((amap - lo) / max(1e-9, hi - lo), 0, 1)
     small = cv2.applyColorMap((norm * 255).astype(np.uint8), cv2.COLORMAP_INFERNO)
     return cv2.resize(small, (shape[1], shape[0]), interpolation=cv2.INTER_LINEAR)
 
 
-def render(record, frame, dump: Path, width: int):
+def render(record, frame, dump: Path, width: int, span=None):
     image = cv2.imread(str(frame.image))
     if image is None:
         return None
@@ -142,7 +154,7 @@ def render(record, frame, dump: Path, width: int):
     scale = width / image.shape[1]
     size = (int(image.shape[0] * scale), width)
     left = cv2.resize(image, (size[1], size[0]))
-    right = heat(amap, small_obj, size)
+    right = heat(amap, small_obj, size, span)
 
     for canvas in (left, right):
         small_mask = cv2.resize(
@@ -164,8 +176,13 @@ def render(record, frame, dump: Path, width: int):
         cv2.circle(canvas, tuple(pk), 13, RED, 1)
 
     panel = np.hstack([left, right])
-    hud = np.zeros((96, panel.shape[1], 3), dtype=np.uint8)
+    hud = np.zeros((128, panel.shape[1], 3), dtype=np.uint8)
     part = record["part_id"] or "-"
+    scale_note = (
+        f"map colour scale {span[0]:.3f}-{span[1]:.3f}, shared by every frame"
+        if span
+        else "map colour scale: PER FRAME - not comparable between frames"
+    )
     line1 = (
         f"{record['passage_label']} part {part}  {record['condition']}  "
         f"{record['camera']}  frame {record['frame_index']:>4}   score {record['score']:.4f}"
@@ -178,7 +195,7 @@ def render(record, frame, dump: Path, width: int):
             f"{'YES' if peak_hit else 'no'}   peak to nearest defect px {distance:.2f} SD"
             + ("   CLIPPED (excluded from object-frame stats)" if clipped else "")
         )
-    for i, text in enumerate((line1, line2)):
+    for i, text in enumerate((line1, line2, scale_note)):
         cv2.putText(
             hud, text, (12, 32 + i * 34), cv2.FONT_HERSHEY_SIMPLEX, 0.62, WHITE, 1, cv2.LINE_AA
         )
@@ -206,6 +223,11 @@ def main() -> int:
         "--parts",
         default="2,3,7,8,OK",
         help="one passage per entry; 'OK' picks a normal passage",
+    )
+    ap.add_argument(
+        "--per-frame-scale",
+        action="store_true",
+        help="stretch each map to its own range; breaks comparison between passages",
     )
     ap.add_argument(
         "--condition",
@@ -243,6 +265,32 @@ def main() -> int:
             sorted([r for r in pool if r["passage"] == key], key=lambda r: r["frame_index"])
         )
 
+    span = None
+    if not args.per_frame_scale:
+        # one pass to fix a common colour scale over every frame that will be drawn
+        values = []
+        for group in chosen:
+            for record in group[:: max(1, len(group) // 12)]:
+                frame = by_id.get(record["id"])
+                amap = load_frame(dump, record)
+                if frame is None or amap is None:
+                    continue
+                mask = load_object_mask(frame)
+                small = (
+                    np.asarray(
+                        Image.fromarray(mask.astype(np.float32)).resize(
+                            (amap.shape[1], amap.shape[0]), Image.BOX
+                        )
+                    )
+                    > 0
+                )
+                if small.any():
+                    values.append(amap[small])
+        if values:
+            pooled = np.concatenate(values)
+            span = (float(np.percentile(pooled, 1)), float(np.percentile(pooled, 99.5)))
+            print(f"shared colour scale {span[0]:.4f} to {span[1]:.4f}")
+
     writer, out = None, Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     written = 0
@@ -251,7 +299,7 @@ def main() -> int:
             frame = by_id.get(record["id"])
             if frame is None:
                 continue
-            canvas = render(record, frame, dump, args.width)
+            canvas = render(record, frame, dump, args.width, span)
             if canvas is None:
                 continue
             if writer is None:
