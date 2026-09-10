@@ -24,10 +24,25 @@ A model that separates the test set by recognising an unseen object scores 0.5 a
 here no matter how large its score gap is. A model that has actually found the defect
 cannot. So this decides what the part 7 -> part 8 step could not.
 
-Two caveats it cannot remove. The maps are the dump's downscaled 8-bit ones (~320 px long
-side), so a defect of ~600 native px is a handful of pixels here and ``peak in GT`` is
-harsh. And a frame's GT mask marks the defect, so this measures localisation *given* the
-defect is visible — it says nothing about the frames where it is not.
+**``--strict`` matters for the peak, not for the AUROC.** The dump downscales masks by
+area-averaging and keeping any overlap, which *dilates* the defect: measured on part 8, the
+dots' share of the object comes out about 1.6x larger at 320 px than natively. That makes
+the stored ``peak_in_gt`` optimistic — the target it has to hit is bigger than the real
+dots. ``--strict`` reloads the native masks and keeps a pixel only when the defect covers at
+least half of it. It roughly halves the peak rate (0.53 -> 0.26 for Dinomaly on camera_0)
+and leaves pixel AUROC alone, or slightly better (0.947 -> 0.960), because a rank over
+thousands of object pixels does not care about a one-pixel border while a single argmax
+does. It costs a mask reload per frame, so it is opt-in.
+
+The consequence is worth stating plainly: **on the strict mask the map's maximum is usually
+NOT on the dots.** The peak is still 15-70x more likely to land there than chance, but
+"the model points at the defect" is the wrong summary; "the model ranks the defect well
+above the rest of the object, and its single hottest pixel is usually elsewhere" is right,
+and it is the same gap between a good map and a bad scalar that the rest of this analysis is
+about.
+
+One caveat neither flag removes: a frame's GT mask marks the defect, so this measures
+localisation *given* the defect is visible. It says nothing about the frames where it is not.
 """
 
 from __future__ import annotations
@@ -41,8 +56,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import CAMERAS
-from conveyorad.predictions import predictions_dirname, read_records
+from conveyorad.index import CAMERAS, default_data_root, index_dataset
+from conveyorad.metrics import roc_auc
+from conveyorad.predictions import load_frame, predictions_dirname, read_records
 
 METHODS = ("patchcore", "efficientad", "supersimplenet", "dinomaly")
 #: Part 8 is the ink-dot half of the identity-controlled pair, so it is the row that
@@ -66,6 +82,44 @@ def cluster_bootstrap_mean(values, clusters, n: int = 2000, seed: int = 0):
         picked = rng.integers(0, len(groups), len(groups))
         draws.append(values[np.concatenate([groups[j] for j in picked])].mean())
     return float(np.percentile(draws, 2.5)), float(np.percentile(draws, 97.5))
+
+
+def strict_diagnostics(dump: Path, records: list[dict], frames_by_id: dict) -> None:
+    """Recompute ``pixel_auroc``/``peak_in_gt`` in place against an undilated mask.
+
+    A downscaled pixel counts as defect only if the defect covers at least half of it,
+    against the dump's "any overlap at all". See the module docstring.
+    """
+    from PIL import Image
+
+    def box(arr, shape):
+        img = Image.fromarray(arr.astype(np.float32))
+        return np.asarray(img.resize((shape[1], shape[0]), Image.BOX), dtype=np.float32)
+
+    for r in records:
+        frame = frames_by_id.get(r["id"])
+        amap = load_frame(dump, r)
+        if frame is None or amap is None or frame.anomaly_mask is None:
+            r.pop("pixel_auroc", None)
+            continue
+        truth = np.asarray(Image.open(frame.anomaly_mask)) > 0
+        if truth.ndim == 3:
+            truth = truth.any(-1)
+        from conveyorad.methods.crop import load_object_mask
+
+        inside = box(load_object_mask(frame), amap.shape) > 0
+        positives = (box(truth, amap.shape) >= 0.5) & inside
+        negatives = inside & ~positives
+        if not positives.any() or not negatives.any():
+            r.pop("pixel_auroc", None)
+            continue
+        r["gt_px"], r["object_px"] = int(positives.sum()), int(inside.sum())
+        r["pixel_auroc"] = roc_auc(
+            np.r_[amap[positives], amap[negatives]],
+            np.r_[np.ones(int(positives.sum()), int), np.zeros(int(negatives.sum()), int)],
+        )
+        peak = np.unravel_index(int(np.argmax(np.where(inside, amap, -np.inf))), amap.shape)
+        r["peak_in_gt"] = bool(positives[peak])
 
 
 def rows_for(records, key):
@@ -103,7 +157,19 @@ def main() -> int:
     ap.add_argument("--split", default="one_class_nominal")
     ap.add_argument("--by", default="class", choices=("class", "part"))
     ap.add_argument("--bootstrap", type=int, default=2000)
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="undilate the defect mask by reloading the native one (slow; see the docstring)",
+    )
     args = ap.parse_args()
+
+    frames_by_id: dict = {}
+    if args.strict:
+        for passage in index_dataset(default_data_root()):
+            for camera, view in passage.views.items():
+                for frame in view.frames:
+                    frames_by_id[f"{passage.key}/{camera}/{frame.image.stem}"] = frame
 
     if args.by == "class":
 
@@ -114,7 +180,9 @@ def main() -> int:
         def key(r):
             return f"part {r['part_id']}"
 
-    print(f"{args.split}: per-frame localisation, defect pixels vs the rest of the object\n")
+    mask = "strict (>=50% coverage)" if args.strict else "as dumped (any overlap, ~1.6x dilated)"
+    print(f"{args.split}: per-frame localisation, defect pixels vs the rest of the object")
+    print(f"defect mask: {mask}\n")
     print(
         f"{'method':15} {'camera':9} {'group':24} {'n':>5} {'pixel AUROC':>22} "
         f"{'peak in GT':>11} {'chance':>8} {'lift':>6}"
@@ -128,6 +196,8 @@ def main() -> int:
             if not (dump / "predictions.jsonl").exists():
                 continue
             records = list(read_records(dump))
+            if args.strict:
+                strict_diagnostics(dump, records, frames_by_id)
             for group, rows in sorted(rows_for(records, key).items()):
                 s = summarise(rows)
                 print(

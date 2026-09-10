@@ -1332,49 +1332,62 @@ however large its score gap is. `scripts/defect_response.py` computes it from th
 
 Part 8's ink dots — the identity-controlled half of the pair, on the same passages:
 
-| method | camera | pixel AUROC, `one_class_nominal` | peak in GT | lift over chance | pixel AUROC, `one_class_all_conditions` |
+| method | camera | pixel AUROC, `one_class_nominal` | peak on the dots | lift over chance | pixel AUROC, `one_class_all_conditions` |
 |---|---|---:|---:|---:|---:|
-| Dinomaly | camera_0 | 0.947 [0.92, 0.97] | 0.553 | 54.9× | 0.949 [0.92, 0.97] |
-| Dinomaly | camera_1 | 0.844 [0.82, 0.87] | 0.175 | 24.0× | 0.850 [0.83, 0.87] |
-| Dinomaly | camera_2 | 0.962 [0.95, 0.97] | 0.407 | 45.9× | 0.959 [0.94, 0.97] |
-| EfficientAD | camera_0 | 0.939 [0.92, 0.96] | 0.777 | 77.0× | 0.924 [0.90, 0.96] |
-| EfficientAD | camera_1 | 0.743 [0.70, 0.78] | 0.058 | 8.0× | 0.761 [0.72, 0.79] |
-| EfficientAD | camera_2 | 0.919 [0.89, 0.95] | 0.681 | 76.9× | 0.916 [0.89, 0.94] |
-| PatchCore | camera_0 | 0.946 [0.92, 0.97] | 0.521 | 51.7× | 0.930 [0.89, 0.96] |
-| PatchCore | camera_1 | 0.739 [0.68, 0.77] | 0.158 | 21.7× | 0.780 [0.71, 0.83] |
-| PatchCore | camera_2 | 0.915 [0.88, 0.95] | 0.549 | 62.0× | 0.934 [0.92, 0.95] |
-| SuperSimpleNet | camera_0 | 0.920 [0.88, 0.95] | 0.330 | 32.7× | 0.917 [0.89, 0.94] |
-| SuperSimpleNet | camera_1 | 0.741 [0.68, 0.79] | 0.167 | 22.8× | 0.654 [0.60, 0.69] |
-| SuperSimpleNet | camera_2 | 0.890 [0.85, 0.92] | 0.154 | 17.4× | 0.895 [0.87, 0.92] |
+| Dinomaly | camera_0 | 0.960 [0.94, 0.97] | 0.255 | 46.8× | 0.962 [0.94, 0.98] |
+| Dinomaly | camera_1 | 0.866 [0.84, 0.89] | 0.083 | 29.5× | 0.874 [0.85, 0.90] |
+| Dinomaly | camera_2 | 0.968 [0.95, 0.98] | 0.319 | 55.7× | 0.965 [0.95, 0.97] |
+| EfficientAD | camera_0 | 0.943 [0.92, 0.96] | 0.691 | 126.7× | 0.928 [0.91, 0.96] |
+| EfficientAD | camera_1 | 0.786 [0.75, 0.81] | 0.033 | 11.8× | 0.807 [0.77, 0.83] |
+| EfficientAD | camera_2 | 0.920 [0.89, 0.95] | 0.593 | 103.7× | 0.917 [0.89, 0.95] |
+| PatchCore | camera_0 | 0.956 [0.93, 0.97] | 0.362 | 66.3× | 0.942 [0.91, 0.97] |
+| PatchCore | camera_1 | 0.768 [0.72, 0.79] | 0.117 | 41.2× | 0.811 [0.76, 0.85] |
+| PatchCore | camera_2 | 0.922 [0.89, 0.95] | 0.495 | 86.5× | 0.940 [0.93, 0.95] |
+| SuperSimpleNet | camera_0 | 0.927 [0.89, 0.96] | 0.149 | 27.3× | 0.927 [0.90, 0.95] |
+| SuperSimpleNet | camera_1 | 0.773 [0.71, 0.81] | 0.042 | 14.7× | 0.690 [0.62, 0.73] |
+| SuperSimpleNet | camera_2 | 0.897 [0.86, 0.93] | 0.121 | 21.1× | 0.899 [0.88, 0.92] |
 
-`peak in GT` is whether the map's argmax landed on the dots; its chance rate is the dots'
-share of the object, about 1 %, so `lift` is the ratio of the two.
+**The defect mask has to be undilated first, and it changes one column.** The dump
+downscales masks to ~320 px by area-averaging and keeping any overlap, which inflates the
+dots' share of the object by **1.6×** against the native masks. That leaves a rank over
+thousands of object pixels alone — pixel AUROC is unchanged, in fact slightly better
+(0.947 → 0.960), since the dropped border pixels were labelled defect but look like
+background. It does not leave a single argmax alone: the peak rate roughly halves
+(0.532 → 0.255 for Dinomaly on camera_0). The table above is the strict version;
+`defect_response.py --strict` reproduces it, and the dumped column overstates.
 
-**The models do find the defect.** Every one of the 24 runs is far above chance, at 8× to
-86× on the peak and with per-frame pixel AUROC intervals nowhere near 0.500, and the second
-split reproduces the first almost exactly. That settles what the part 7 → part 8 step could
-not: the response to the ink dots is real, and it is not placement.
+**The models do find the defect, and it is not placement.** Every one of the 24 runs is far
+above chance, pixel AUROC 0.690-0.968 with no interval near 0.500, and the second split
+reproduces the first. Nothing in a within-frame rank can be moved by where the part sat.
 
-**What is weak is the step from that response to the image score.** The same ink dots that
-every map ranks at 0.74-0.96 within the frame move the mean frame score by +0.031 averaged
-over the twelve runs — less than the 0.043-0.069 that placement alone moves it. So the earlier finding survives in a
-sharper and more useful form: **the defect evidence is there in the map and mostly does not
-survive being reduced to one number per frame.** That is a scoring and aggregation failure,
-not a detection failure, and it is the same theme as §8's pooling result one level down.
+**But the maximum is usually not on the dots** — a minority of frames in 19 of the 24 runs,
+as low as 0.033. It is still 12-129× likelier to land there than the dots' 0.5 % share of
+the object would give, so the map is not pointing at random. The accurate sentence is
+therefore *the model ranks the defect well above the rest of the object, while its single
+hottest pixel is usually somewhere else on the part* — not "the model points at the defect".
 
-**camera_1 is worst at localising the dots for all four methods, on both splits** — 8 of 8,
-at 0.65-0.85 against 0.89-0.96 for the other two cameras. camera_1 is also the camera whose
+**That gap is the finding, and it repeats at every level.** The same ink dots that the map
+ranks at 0.74-0.96 within the frame move the mean frame score by +0.031 over the twelve
+runs — less than the 0.043-0.069 that placement alone moves it. A defect that a map ranks
+correctly but does not peak on cannot survive a max-style reduction to one number per
+frame; §8 shows the same thing one level up, where `max` over a view's frames loses to
+`mean`. **The defect evidence is present in the map and is mostly destroyed by aggregation**
+— a scoring failure, not a detection failure, and it is the same claim three times over.
+
+**camera_1 is worst at localising the dots for all four methods on both splits** — 8 of 8,
+0.690-0.874 against 0.897-0.968 for the other two cameras. camera_1 is also the camera whose
 *passage* AUROC is 1.000 for three of the four methods, above its own 0.950 oracle ceiling.
-The camera that ranks passages perfectly is the one that finds the defect worst. That is the
-object-novelty shortcut caught from the other side, with no part pair and no placement
-assumption anywhere in it — and it is why the identity leg of this section stands on firmer
-ground than the defect leg ever did.
+The camera that ranks passages perfectly is the one that finds the defect worst. Those two
+facts are one phenomenon rather than a paradox, and this is the object-novelty shortcut
+caught from the other side, with no part pair and no placement assumption in it anywhere.
 
-One class is localised much worse than the rest: `broken_terminal_slot` sits at 0.62-0.91
-pixel AUROC, and its peak lands on the defect **exactly never** in 5 of the 12 runs
-(PatchCore and SuperSimpleNet on camera_1 and camera_2, EfficientAD on camera_1). It is also the hardest class at frame level
-(§9). A map that ranks the defect above background but never peaks there is a specific,
-diagnosable failure, and it is the one to point a Phase 5 method at.
+One class is localised much worse than the rest. On the dumped mask —
+so, generously — `broken_terminal_slot` sits at 0.62-0.91 pixel AUROC, and its peak lands
+on the defect **exactly never** in 5 of the 12 runs (PatchCore and SuperSimpleNet on
+camera_1 and camera_2, EfficientAD on camera_1); undilating can only lower that. It is also
+the hardest class at frame level (§9). A map that ranks the defect above background but
+never once peaks on it is a specific, diagnosable failure, and a better target for a Phase 5
+method than another fusion rule.
 
 This is a property of the benchmark, not a bug in the method: grouping by physical object
 is required to stop defect leakage (§6.2), and with six objects there is no way to have
@@ -1382,8 +1395,9 @@ unseen defects on seen objects. Three ways to read a one-class result honestly:
 
 * report the **`view` unit**, which does not reward recognising a part on which the camera
   cannot see a defect;
-* quote the **part 7 → part 8 comparison** as the identity-controlled defect signal, with
-  its placement floor beside it — `diagnose_identity.py` now prints both;
+* prefer the **within-frame localisation statistics** above to the part 7 → part 8 score
+  step, which placement noise swamps (`defect_response.py --strict`); quote the step only
+  with the floor `diagnose_identity.py` now prints beside it;
 * prefer the **supervised splits** for claims about defect detection specifically, since
   their training sets contain defects rather than only nominal parts.
 
