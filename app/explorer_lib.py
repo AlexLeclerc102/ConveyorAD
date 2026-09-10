@@ -19,6 +19,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from conveyorad.evaluate import DEFAULT_POOLING
 from conveyorad.predictions import (
     PREDICTIONS_DIRNAME,
     load_frame,
@@ -168,7 +169,7 @@ def unit_table(runs: Sequence[Run], pooling: str | None = None) -> pd.DataFrame:
     """Frame / view / passage AUROC side by side — how far pooling carries a method."""
     rows = []
     for run in runs:
-        pool = pooling or run.result.get("pooling", "max")
+        pool = pooling or run.result.get("pooling", DEFAULT_POOLING)
         frame = run.result.get("frame", {}).get("all", {})
         view = (run.result.get("view", {}).get(pool) or {}).get("all", {})
         passage = (run.result.get("passage", {}).get(pool) or {}).get("all", {})

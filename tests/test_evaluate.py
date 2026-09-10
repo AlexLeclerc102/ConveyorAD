@@ -48,11 +48,16 @@ def test_chance_is_uninformative(toy_split):
 
 
 def test_mean_pooling_dilutes_a_defect_seen_in_few_frames(toy_split):
-    """Why ``max`` is the default, on a detector that fires on the wrong thing.
+    """The failure mode ``mean`` — the default — is exposed to, on a detector that fires
+    on the wrong thing.
 
     The defect is visible in a third of a passage's frames, so averaging over the passage
     divides the evidence by three — enough for a mild, constant false-alarm rate on the OK
-    passages to overtake it, while the maximum is untouched.
+    passages to overtake it, while the maximum is untouched. This is a real cost and the
+    reason ``max`` was the default first; measured across the runs on disk it is simply
+    the smaller of the two effects, ``max`` having no defence against a distractor owning
+    the maximum of a whole view (README §7.4). Both poolers are always computed, so this
+    stays pinned whichever one is the headline.
     """
     from conveyorad.splits import frame_label
 

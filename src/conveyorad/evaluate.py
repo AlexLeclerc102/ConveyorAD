@@ -44,18 +44,30 @@ from conveyorad.splits import Partition, Split, frame_defect_classes, frame_labe
 
 Phase = Literal[1, 2]
 
-#: How per-frame scores become a view- or passage-level score. ``max`` is the default
-#: because a passage is defective if the defect is visible in *any* frame of *any* camera,
-#: and 546 of the 1 924 NOK test frames show nothing at all — a mean over them dilutes the
-#: evidence by construction. ``top5`` is the robust middle ground, and is what to report
-#: if single-frame false positives dominate.
+#: How per-frame scores become a view- or passage-level score. ``mean`` is the default,
+#: measured rather than argued: over the ten runs on disk it beats ``max`` by ~0.05 view
+#: AUROC, replicated independently on ``one_class_nominal`` and ``one_class_all_conditions``
+#: (see ``scripts/pooling_sweep.py`` and README §7.4).
+#:
+#: ``max`` was the default first, on the a-priori argument that a passage is defective if
+#: the defect is visible in *any* frame, so a mean over the 546 of 1 924 NOK test frames
+#: that show nothing dilutes the evidence. That argument is sound and empirically wrong:
+#: it counts the dilution and ignores the other tail, where a distractor entering the belt
+#: for two frames owns the maximum of a whole view. The dilution is bounded and the
+#: distractor is not. Note that the any-frame argument *does* hold one level up, where the
+#: three cameras are fused — a defect one camera sees is real evidence about the part —
+#: which is why fusion still takes the max (README §7.4).
+#:
+#: ``top5`` is the middle ground, and is what to report if single-frame false positives
+#: dominate. A 10% trimmed mean was also swept and is statistically indistinguishable
+#: from ``mean`` (10-11 wins over 30 run x camera pairs), so ``mean`` wins on simplicity.
 POOLERS: dict[str, Callable[[np.ndarray], float]] = {
     "max": lambda s: float(s.max()),
     "mean": lambda s: float(s.mean()),
     "top5": lambda s: float(np.sort(s)[-5:].mean()),
 }
 
-DEFAULT_POOLING = "max"
+DEFAULT_POOLING = "mean"
 
 
 @dataclass(frozen=True)

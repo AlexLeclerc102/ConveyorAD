@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.evaluate import evaluate
+from conveyorad.evaluate import DEFAULT_POOLING, evaluate
 from conveyorad.index import CAMERAS, default_data_root
 from conveyorad.methods import available_methods, get_method
 from conveyorad.splits import available_splits, load_split
@@ -421,7 +421,7 @@ def main() -> int:
         choices=(1, 2),
         help="1 = the object crop is given; 2 (full frame) is not wired up yet",
     )
-    parser.add_argument("--pooling", default="max")
+    parser.add_argument("--pooling", default=DEFAULT_POOLING)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", default="outputs/runs")

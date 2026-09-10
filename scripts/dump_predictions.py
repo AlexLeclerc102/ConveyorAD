@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from run_benchmark import train_frames  # noqa: E402
 
-from conveyorad.evaluate import evaluate  # noqa: E402
+from conveyorad.evaluate import DEFAULT_POOLING, evaluate  # noqa: E402
 from conveyorad.index import CAMERAS, default_data_root  # noqa: E402
 from conveyorad.predictions import PredictionWriter, predictions_dirname  # noqa: E402
 from conveyorad.splits import available_splits, load_split  # noqa: E402
@@ -235,7 +235,7 @@ def main() -> int:
         "--recalibrate", action="store_true", help="refit rather than reuse calibration.json"
     )
     parser.add_argument("--phase", type=int, default=1, choices=(1, 2))
-    parser.add_argument("--pooling", default="max")
+    parser.add_argument("--pooling", default=DEFAULT_POOLING)
     parser.add_argument("--device", default="auto")
     parser.add_argument(
         "--map-size", type=int, default=320, help="long side the stored maps are downscaled to"
