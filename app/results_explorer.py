@@ -30,6 +30,7 @@ sys.path.insert(0, str(APP_DIR.parent / "src"))
 
 import explorer_lib as lib  # noqa: E402
 
+from conveyorad.index import default_data_root  # noqa: E402
 from conveyorad.predictions import (  # noqa: E402
     best_f1_threshold,
     confusion,
@@ -38,7 +39,7 @@ from conveyorad.predictions import (  # noqa: E402
 
 #: Overridable so a session can be pointed elsewhere without editing the sidebar every
 #: time — ``CONVEYORAD_ROOT`` is the same variable ``app/dashboard.py`` reads.
-DEFAULT_ROOT = os.environ.get("CONVEYORAD_ROOT", "~/buawei/conveyorad_data")
+DEFAULT_ROOT = default_data_root()
 DEFAULT_RUN_ROOTS = tuple(
     part.strip()
     for part in os.environ.get("CONVEYORAD_RUNS", ",".join(lib.DEFAULT_RUN_ROOTS)).split(",")

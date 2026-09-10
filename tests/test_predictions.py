@@ -10,11 +10,13 @@ import pytest
 from conveyorad.baselines import Chance, Oracle
 from conveyorad.evaluate import evaluate
 from conveyorad.predictions import (
+    PREDICTIONS_DIRNAME,
     PredictionWriter,
     best_f1_threshold,
     confusion,
     load_frame,
     map_diagnostics,
+    predictions_dirname,
     read_meta,
     read_records,
     threshold_at_fpr,
@@ -230,3 +232,16 @@ def test_peak_distance_grades_a_near_miss_apart_from_a_wild_one():
     # Relative to the object's own size, so the three cameras' scales are comparable.
     assert near["peak_distance_rel"] == pytest.approx(near["peak_distance"] / 40)
     assert peak_at(20, 20)["peak_distance"] == 0.0
+
+
+def test_partitions_do_not_share_a_dump_directory():
+    """A val dump must not land on top of the test dump it is meant to calibrate against.
+
+    Both live inside the same run directory, next to one ``result.json`` that describes the
+    test pass only. Sharing a path would leave a two-passage val dump under a test result —
+    which reproduces nothing, and looks like a finding rather than like a clobbered file.
+    """
+    assert predictions_dirname("test") == PREDICTIONS_DIRNAME
+    others = {predictions_dirname(p) for p in ("train", "val")}
+    assert PREDICTIONS_DIRNAME not in others
+    assert len(others) == 2

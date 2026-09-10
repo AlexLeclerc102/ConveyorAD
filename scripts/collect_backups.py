@@ -7,21 +7,26 @@ layout, so the move is reversible and nothing is destroyed.
 
 Usage::
 
-    uv run python scripts/collect_backups.py --root ~/buawei/conveyorad_data
-    uv run python scripts/collect_backups.py --root ~/buawei/conveyorad_data --apply
+    uv run python scripts/collect_backups.py --root ~/work/conveyorad_data
+    uv run python scripts/collect_backups.py --root ~/work/conveyorad_data --apply
 """
 
 from __future__ import annotations
 
 import argparse
 import shutil
+import sys
 from collections import Counter
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from conveyorad.index import default_data_root
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default="~/buawei/conveyorad_data")
+    ap.add_argument("--root", default=default_data_root())
     ap.add_argument(
         "--dest",
         default=None,

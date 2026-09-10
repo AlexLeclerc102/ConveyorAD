@@ -19,8 +19,8 @@ is empty before touching anything, and refuses to run otherwise.
 
 Usage::
 
-    uv run python scripts/relabel_part8_dots.py --root ~/buawei/conveyorad_data
-    uv run python scripts/relabel_part8_dots.py --root ~/buawei/conveyorad_data --apply
+    uv run python scripts/relabel_part8_dots.py --root ~/work/conveyorad_data
+    uv run python scripts/relabel_part8_dots.py --root ~/work/conveyorad_data --apply
 """
 
 from __future__ import annotations
@@ -34,7 +34,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import COCO_CATEGORY_ANOMALY, anomaly_types_of, index_dataset
+from conveyorad.index import (
+    COCO_CATEGORY_ANOMALY,
+    anomaly_types_of,
+    default_data_root,
+    index_dataset,
+)
 
 PART = "8"
 STRIPE_TYPE = 8
@@ -46,7 +51,7 @@ EMPTY_BAND = (778.0, 1181.0)
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default="~/buawei/conveyorad_data")
+    ap.add_argument("--root", default=default_data_root())
     ap.add_argument("--apply", action="store_true", help="write changes (default: dry run)")
     ap.add_argument("--no-backup", action="store_true")
     args = ap.parse_args()

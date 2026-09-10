@@ -16,7 +16,7 @@ the same files.
 
 Usage::
 
-    uv run python scripts/build_splits.py --root ~/buawei/conveyorad_data
+    uv run python scripts/build_splits.py --root ~/work/conveyorad_data
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import PART_GROUPS, index_dataset
+from conveyorad.index import PART_GROUPS, default_data_root, index_dataset
 
 TEST_GROUPS = ("2", "3", "7+8")
 TRAIN_GROUPS = ("1", "4", "5")
@@ -91,7 +91,7 @@ SPLITS = {
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default="~/buawei/conveyorad_data")
+    ap.add_argument("--root", default=default_data_root())
     ap.add_argument("--out-dir", default="splits")
     args = ap.parse_args()
 

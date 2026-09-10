@@ -37,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from conveyorad.evaluate import evaluate
-from conveyorad.index import CAMERAS
+from conveyorad.index import CAMERAS, default_data_root
 from conveyorad.methods import available_methods, get_method
 from conveyorad.splits import available_splits, load_split
 
@@ -159,10 +159,51 @@ def fit_or_load(cls, config_kwargs, *, frames, val_frames, path: Path, refit: bo
     return method
 
 
+def check_supervision(cls, split, overrides: dict, allow_unlabelled_defects: bool) -> None:
+    """Refuse to train a model of normality on a training set containing defects.
+
+    ``train_frames`` hands ``fit`` a bare list of frames — the label is dropped, because
+    three of the four methods have nowhere to put it. So a one-class method pointed at a
+    ``supervised_*`` split does not error and does not ignore the defective passages: it
+    builds its memory bank / teacher target / reconstruction target out of them. On
+    ``supervised_nominal`` that is 212 of camera_0's 427 training frames. The run finishes
+    and writes a ``result.json`` indistinguishable from a clean one.
+
+    Training on unlabelled data that contains defects is a real setting — it is roughly
+    Real-IAD's *fully unsupervised* one — so this is a guard, not a prohibition:
+    ``--allow-unlabelled-defects`` opts in and says so in the output. What it must not be
+    is the silent default.
+    """
+    if not any(p.label == "NOK" for p in split.partitions["train"]):
+        return
+    if cls.supports_supervision and overrides.get("supervised"):
+        return
+    if allow_unlabelled_defects:
+        print(
+            f"! {split.name} has defects in train and {cls.name} cannot consume the labels."
+            "\n! Proceeding as a NOISY ONE-CLASS run: defective frames are being learned"
+            " as normal.\n"
+        )
+        return
+    hint = (
+        "        --set supervised=true    (it can consume the labels)"
+        if cls.supports_supervision
+        else f"        {cls.name} cannot consume defect labels at all — only supersimplenet can"
+    )
+    raise SystemExit(
+        f"{split.name!r} contains defective passages in its training partition, and\n"
+        f"{cls.name!r} would train on them as if they were normal.\n\n"
+        f"  either:\n{hint}\n"
+        "        --allow-unlabelled-defects    (deliberate noisy one-class run)\n"
+        "  or use a one-class split: one_class_nominal / one_class_all_conditions"
+    )
+
+
 def run(args) -> int:
     cls = get_method(args.method)
     split = load_split(args.split, root=args.root)
     overrides = parse_overrides(args.set)
+    check_supervision(cls, split, overrides, args.allow_unlabelled_defects)
     base_kwargs = {"phase": args.phase, "device": args.device, "seed": args.seed, **overrides}
     if args.cache_dir is not None:
         base_kwargs["cache_dir"] = args.cache_dir or None
@@ -360,7 +401,7 @@ def main() -> int:
     parser.add_argument("--method", required=True, choices=available_methods())
     parser.add_argument("--split", default="one_class_nominal", choices=available_splits())
     parser.add_argument("--partition", default="test", choices=("train", "val", "test"))
-    parser.add_argument("--root", default="~/buawei/conveyorad_data")
+    parser.add_argument("--root", default=default_data_root())
     parser.add_argument(
         "--protocol",
         default="per-camera",
@@ -386,6 +427,12 @@ def main() -> int:
     parser.add_argument("--out", default="outputs/runs")
     parser.add_argument("--cache-dir", default=None, help="'' disables the preprocessing cache")
     parser.add_argument("--refit", action="store_true", help="ignore an existing checkpoint")
+    parser.add_argument(
+        "--allow-unlabelled-defects",
+        action="store_true",
+        help="run a one-class method on a split whose training set contains defects, "
+        "learning them as normal (a deliberate noisy-training setting)",
+    )
     parser.add_argument("--no-maps", action="store_true", help="image level only, much faster")
     parser.add_argument(
         "--no-time-inference",

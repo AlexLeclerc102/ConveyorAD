@@ -38,6 +38,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from conveyorad.index import default_data_root
 from conveyorad.methods import get_method
 from conveyorad.metrics import roc_auc
 from conveyorad.splits import frame_label, load_split
@@ -199,7 +200,7 @@ def main() -> int:
     parser.add_argument("--camera", default="camera_1")
     parser.add_argument("--split", default="one_class_nominal")
     parser.add_argument("--condition", default="nominal", help="the condition to match on")
-    parser.add_argument("--root", default="~/buawei/conveyorad_data")
+    parser.add_argument("--root", default=default_data_root())
     parser.add_argument("--runs", default="outputs/runs")
     args = parser.parse_args()
 

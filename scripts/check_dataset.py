@@ -5,7 +5,7 @@ repair script to confirm the issue is gone.
 
 Usage::
 
-    uv run python scripts/check_dataset.py --root ~/buawei/conveyorad_data
+    uv run python scripts/check_dataset.py --root ~/work/conveyorad_data
 """
 
 from __future__ import annotations
@@ -26,13 +26,14 @@ from conveyorad.index import (
     COCO_CATEGORY_ANOMALY,
     NATIVE_SIZE,
     anomaly_types_of,
+    default_data_root,
     index_dataset,
 )
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default="~/buawei/conveyorad_data")
+    ap.add_argument("--root", default=default_data_root())
     ap.add_argument(
         "--fast", action="store_true", help="skip checks that decode every mask (~5 min)"
     )

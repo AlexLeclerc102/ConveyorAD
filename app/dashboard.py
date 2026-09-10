@@ -8,7 +8,6 @@ Set ``CONVEYORAD_ROOT`` (or use the sidebar) to point at the dataset root.
 from __future__ import annotations
 
 import json
-import os
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -24,10 +23,11 @@ from conveyorad.index import (
     COCO_CATEGORY_ANOMALY,
     COCO_CATEGORY_OBJECT,
     anomaly_types_of,
+    default_data_root,
     index_dataset,
 )
 
-DEFAULT_ROOT = os.environ.get("CONVEYORAD_ROOT", "~/buawei/conveyorad_data")
+DEFAULT_ROOT = default_data_root()
 
 # Distinct hues for anomaly type ids 1..8 (id 6 is unused but kept for stability).
 TYPE_COLORS = {

@@ -33,8 +33,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from run_benchmark import train_frames  # noqa: E402
 
 from conveyorad.evaluate import evaluate  # noqa: E402
-from conveyorad.index import CAMERAS  # noqa: E402
-from conveyorad.predictions import PREDICTIONS_DIRNAME, PredictionWriter  # noqa: E402
+from conveyorad.index import CAMERAS, default_data_root  # noqa: E402
+from conveyorad.predictions import PredictionWriter, predictions_dirname  # noqa: E402
 from conveyorad.splits import available_splits, load_split  # noqa: E402
 
 
@@ -59,7 +59,7 @@ def dump(
     meta: dict,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    predictions_dir = out_dir / PREDICTIONS_DIRNAME
+    predictions_dir = out_dir / predictions_dirname(args.partition)
     writer = PredictionWriter(
         predictions_dir,
         map_size=args.map_size,
@@ -82,7 +82,9 @@ def dump(
         headline=result.headline,
         n_frames=result.n_frames,
     )
-    if args.write_result or not (out_dir / "result.json").exists():
+    # Only the test pass may claim the run's `result.json`; a val dump writing one would
+    # put a two-passage number where the benchmark's is expected.
+    if args.write_result or (args.partition == "test" and not (out_dir / "result.json").exists()):
         (out_dir / "result.json").write_text(result.to_json())
         (out_dir / "result.md").write_text(result.to_markdown())
     print(result.to_markdown())
@@ -224,7 +226,7 @@ def main() -> int:
     parser.add_argument("--noise", type=float, default=0.0, help="oracle only")
     parser.add_argument("--split", default="one_class_nominal", choices=available_splits())
     parser.add_argument("--partition", default="test", choices=("train", "val", "test"))
-    parser.add_argument("--root", default="~/buawei/conveyorad_data")
+    parser.add_argument("--root", default=default_data_root())
     parser.add_argument("--run-dir", default="outputs/runs", help="where the checkpoints are")
     parser.add_argument("--out", default="outputs/runs", help="baselines only: where to write")
     parser.add_argument("--protocol", default="fused", choices=("per-camera", "joint", "fused"))

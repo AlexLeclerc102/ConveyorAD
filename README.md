@@ -265,11 +265,12 @@ ten times the area of type 7 (corner screw), and type 8 (blot) about five times 
 git clone <repo-url> conveyorad && cd conveyorad
 uv sync --extra viz
 
-# Point at the dataset (default: ~/buawei/conveyorad_data)
-export CONVEYORAD_ROOT=~/buawei/conveyorad_data
+# Point at the dataset. Every script and both apps read this; the built-in fallback is
+# ~/work/conveyorad_data, and `--root` overrides it per command.
+export CONVEYORAD_ROOT=~/work/conveyorad_data
 
 # Build a frame-level manifest
-uv run python scripts/build_manifest.py --root "$CONVEYORAD_ROOT" --out manifest.json
+uv run python scripts/build_manifest.py --out manifest.json
 
 # Explore it
 uv run streamlit run app/dashboard.py
@@ -295,7 +296,7 @@ Programmatic access:
 ```python
 from conveyorad import index_dataset
 
-passages = index_dataset("~/buawei/conveyorad_data")
+passages = index_dataset("~/work/conveyorad_data")
 p = passages[0]
 print(p.key, p.label, p.part_id, p.n_frames, p.anomaly_type_ids())
 

@@ -5,7 +5,7 @@ test set, so results across supervision regimes are directly comparable. See REA
 
     from conveyorad.splits import load_split
 
-    split = load_split("one_class_nominal", root="~/buawei/conveyorad_data")
+    split = load_split("one_class_nominal", root="~/work/conveyorad_data")
     for frame, label in split.frames("train"):
         ...
 """
@@ -28,6 +28,7 @@ from conveyorad.index import (
     Frame,
     Passage,
     anomaly_types_of,
+    default_data_root,
     index_dataset,
 )
 
@@ -250,7 +251,7 @@ def available_splits(splits_dir: str | Path = SPLITS_DIR) -> list[str]:
 
 def load_split(
     name: str,
-    root: str | Path = "~/buawei/conveyorad_data",
+    root: str | Path | None = None,
     splits_dir: str | Path = SPLITS_DIR,
 ) -> Split:
     path = Path(splits_dir) / f"{name}.json"
@@ -260,7 +261,9 @@ def load_split(
         )
     doc = json.loads(path.read_text())
 
-    root = Path(root).expanduser()
+    # Resolved here rather than in the signature: a default evaluated at import time would
+    # freeze CONVEYORAD_ROOT as it was when this module was first imported.
+    root = default_data_root() if root is None else Path(root).expanduser()
     by_key = {p.key: p for p in _index(str(root))}
     missing = [k for keys in doc["splits"].values() for k in keys if k not in by_key]
     if missing:

@@ -8,7 +8,7 @@ metadata when the alignment holds.
 
 Usage::
 
-    uv run python scripts/repair_annotation_coords.py --root ~/buawei/conveyorad_data
+    uv run python scripts/repair_annotation_coords.py --root ~/work/conveyorad_data
     uv run python scripts/repair_annotation_coords.py --root ... --apply
 """
 
@@ -25,7 +25,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import COCO_CATEGORY_OBJECT, NATIVE_SIZE, index_dataset
+from conveyorad.index import COCO_CATEGORY_OBJECT, NATIVE_SIZE, default_data_root, index_dataset
 
 
 def rasterize(segmentation: list[list[float]], size: tuple[int, int]) -> np.ndarray:
@@ -64,7 +64,7 @@ def view_alignment(view) -> float | None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default="~/buawei/conveyorad_data")
+    ap.add_argument("--root", default=default_data_root())
     ap.add_argument("--apply", action="store_true", help="write changes (default: dry run)")
     ap.add_argument("--min-iou", type=float, default=0.9)
     ap.add_argument("--no-backup", action="store_true")

@@ -12,9 +12,29 @@ normalises that away by exposing ``Passage.part_id is None`` for OK passages.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+#: Fallback dataset location, used when ``CONVEYORAD_ROOT`` is unset.
+FALLBACK_DATA_ROOT = "~/work/conveyorad_data"
+
+
+def default_data_root() -> Path:
+    """Where the dataset lives: ``CONVEYORAD_ROOT`` if set, else :data:`FALLBACK_DATA_ROOT`.
+
+    Every script's ``--root`` default and both Streamlit apps resolve through here, so the
+    dataset can move without a sweep through fifteen files — it already moved once, from
+    ``~/buawei``, and every default in the repository was left pointing at a path that no
+    longer existed.
+
+    A **function**, not a module constant: a constant freezes the environment as it was at
+    first import, which silently ignores a ``CONVEYORAD_ROOT`` set afterwards — including
+    by a test, and including by anything that imports this module before configuring itself.
+    """
+    return Path(os.environ.get("CONVEYORAD_ROOT", FALLBACK_DATA_ROOT)).expanduser()
+
 
 CAMERAS = ("camera_0", "camera_1", "camera_2")
 

@@ -345,6 +345,10 @@ class SuperSimpleNet(Method):
     name = "supersimplenet"
     frozen_modules = ("extractor",)
     config_class = SuperSimpleNetConfig
+    #: The one method here that can use a ``supervised_*`` split: its segmentation head
+    #: already trains on a mask, so real defect masks simply join the synthetic ones. Still
+    #: opt-in per run via ``supervised=true`` — see :class:`SuperSimpleNetConfig`.
+    supports_supervision = True
 
     def __init__(self, config: SuperSimpleNetConfig | None = None) -> None:
         super().__init__(config or SuperSimpleNetConfig())

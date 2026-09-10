@@ -61,6 +61,15 @@ class Method(ABC):
     name: ClassVar[str]
     config_class: ClassVar[type[MethodConfig]] = MethodConfig
 
+    #: Whether this method can *consume* the defect labels of a ``supervised_*`` split.
+    #:
+    #: False for everything but SuperSimpleNet, whose segmentation head trains on a mask.
+    #: It exists because :meth:`fit` receives a bare list of frames with the labels already
+    #: discarded, so a one-class method handed a supervised split builds its model of
+    #: normality out of defective frames and reports a number as if nothing happened. The
+    #: runner refuses that combination rather than leaving prose as the only warning.
+    supports_supervision: ClassVar[bool] = False
+
     def __init__(self, config: MethodConfig | None = None) -> None:
         self.config = config or self.config_class()
         self.crop: Crop | None = None

@@ -46,6 +46,20 @@ DEFAULT_MAP_SIZE = 320
 #: Name of the dump directory inside a run directory.
 PREDICTIONS_DIRNAME = "predictions"
 
+
+def predictions_dirname(partition: str) -> str:
+    """Where a dump of ``partition`` lives inside a run directory.
+
+    ``test`` keeps the bare :data:`PREDICTIONS_DIRNAME` that the explorer and every existing
+    dump already use; anything else is suffixed. Without this the partitions share a path,
+    so dumping ``val`` — which is how a fusion gets calibrated without touching a defect —
+    silently destroys the test dump, leaving it next to a ``result.json`` that still
+    describes the test pass. That corruption reads as a finding rather than as an error,
+    which is why the convention lives here rather than in whichever script dumps next.
+    """
+    return PREDICTIONS_DIRNAME if partition == "test" else f"{PREDICTIONS_DIRNAME}-{partition}"
+
+
 _RECORDS_FILE = "predictions.jsonl"
 _META_FILE = "meta.json"
 _MAPS_DIR = "maps"

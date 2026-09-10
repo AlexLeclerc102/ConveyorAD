@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from conveyorad.baselines import BASELINES
 from conveyorad.evaluate import POOLERS, evaluate
+from conveyorad.index import default_data_root
 from conveyorad.splits import available_splits, load_split
 
 
@@ -26,7 +27,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", default="one_class_nominal", choices=available_splits())
     parser.add_argument("--partition", default="test", choices=("train", "val", "test"))
-    parser.add_argument("--root", default="~/buawei/conveyorad_data")
+    parser.add_argument("--root", default=default_data_root())
     parser.add_argument("--baseline", default="oracle", choices=sorted(BASELINES))
     parser.add_argument(
         "--phase",
