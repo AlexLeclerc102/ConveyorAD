@@ -103,10 +103,17 @@ for cam in ("camera_0", "camera_1", "camera_2"):
             t = np.asarray(Image.open(f.anomaly_mask)) > 0
             if t.ndim == 3:
                 t = t.any(-1)
-            gys, gxs = np.nonzero(t)
+            gys, gxs = np.nonzero(t & mask)
             if gys.size:
+                # Distance to the NEAREST defect pixel, not to the centroid. Part 8 carries
+                # two separate ink dots, so their centroid is the gap between them and a
+                # peak sitting exactly on one dot scores as a 0.7 SD miss.
+                step = max(1, gys.size // 4000)
+                pts = np.c_[gxs[::step], gys[::step]].astype(float)
+                gt_all = (pts - oframe[0]) @ oframe[1].T / oframe[2]
                 gt = to_object((gxs.mean(), gys.mean()), oframe)
-                offsets[key].append((peak - gt, gt))
+                nearest = float(np.hypot(*(gt_all - peak).T).min())
+                offsets[key].append((nearest, gt, peak))
 
     print(f"\n=== {cam} — peak in object frame (SD units along the mask's own axes)")
     print(f"{'group':22} {'n':>5} {'major':>16} {'minor':>16}")
@@ -117,11 +124,13 @@ for cam in ("camera_0", "camera_1", "camera_2"):
             f"{a[:, 1].mean():7.2f} +-{a[:, 1].std():5.2f}"
         )
     for k in sorted(offsets):
-        gt = np.array([g for _, g in offsets[k]])
-        off = np.array([o for o, _ in offsets[k]])
-        dist = np.hypot(off[:, 0], off[:, 1])
+        near = np.array([n for n, _, _ in offsets[k]])
+        gt = np.array([g for _, g, _ in offsets[k]])
+        peaks = np.array([q for _, _, q in offsets[k]])
+        centroid = np.hypot(*(peaks - gt).T)
         print(
-            f"  {k}: defect sits at ({gt[:, 0].mean():+.2f}, {gt[:, 1].mean():+.2f})"
-            f" +-({gt[:, 0].std():.2f}, {gt[:, 1].std():.2f}); "
-            f"peak-to-defect {dist.mean():.2f} SD (median {np.median(dist):.2f})"
+            f"  {k}: defect centroid ({gt[:, 0].mean():+.2f}, {gt[:, 1].mean():+.2f}); "
+            f"peak to NEAREST defect pixel {near.mean():.2f} SD "
+            f"(median {np.median(near):.2f}, within 0.10 SD of it in "
+            f"{100 * (near <= 0.10).mean():.0f}% of frames); to centroid {np.median(centroid):.2f}"
         )
