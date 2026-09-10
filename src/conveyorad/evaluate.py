@@ -242,7 +242,8 @@ class EvalResult:
                 train_str = "–"
             infer_str = (
                 ", ".join(
-                    f"{d} {s * 1000:.1f} ms/frame" for d, s in self.inference_seconds_per_frame.items()
+                    f"{d} {s * 1000:.1f} ms/frame"
+                    for d, s in self.inference_seconds_per_frame.items()
                 )
                 or "–"
             )

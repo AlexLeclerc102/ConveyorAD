@@ -159,7 +159,9 @@ def run_category(
                 # (and varies by category) — resize the mask down to the map instead.
                 height, width = prediction.anomaly_map.shape
                 if frame.anomaly_mask is not None:
-                    truth_img = Image.open(frame.anomaly_mask).resize((width, height), Image.NEAREST)
+                    truth_img = Image.open(frame.anomaly_mask).resize(
+                        (width, height), Image.NEAREST
+                    )
                     truth = np.asarray(truth_img) > 0
                 else:
                     truth = np.zeros((height, width), dtype=bool)
@@ -279,7 +281,8 @@ def main() -> int:
         print(f"  train {row['train_seconds']:.1f}s", end="")
         if row["inference_seconds_per_frame"]:
             infer = ", ".join(
-                f"{d} {s * 1000:.1f} ms/frame" for d, s in row["inference_seconds_per_frame"].items()
+                f"{d} {s * 1000:.1f} ms/frame"
+                for d, s in row["inference_seconds_per_frame"].items()
             )
             print(f"  inference {infer}")
         else:

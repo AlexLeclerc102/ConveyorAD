@@ -263,7 +263,7 @@ class EfficientAD(Method):
         for start in range(0, len(frames), batch_size):
             chunk = frames[start : start + batch_size]
             masks = [pre.object_mask(f) if pre.crop is not None else None for f in chunk]
-            images = np.stack([pre.image(f, m) for f, m in zip(chunk, masks)])
+            images = np.stack([pre.image(f, m) for f, m in zip(chunk, masks, strict=True)])
             yield images
 
     @torch.no_grad()

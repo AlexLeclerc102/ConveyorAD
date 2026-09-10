@@ -118,7 +118,10 @@ def timing_table(runs: dict, protocol: str) -> str:
         any_row = True
         train_str = f"{sum(train_values) / len(train_values):.1f}s" if train_values else "–"
 
-        def infer_str(device: str) -> str:
+        # ``infer`` is bound as a default: the closure outlives this iteration only if
+        # something holds on to it, but a late-binding read here would silently report
+        # the last method's timings for every row.
+        def infer_str(device: str, infer: dict = infer) -> str:
             values = infer.get(device)
             return f"{sum(values) / len(values) * 1000:.1f} ms" if values else "–"
 
