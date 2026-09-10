@@ -86,6 +86,17 @@ def heat(amap: np.ndarray, inside: np.ndarray, shape, span=None) -> np.ndarray:
     are comparable frame to frame. Passing ``None`` restores the per-frame stretch, which
     shows the *shape* of one map at the cost of every cross-frame comparison — a normal part
     then looks exactly as hot as a defective one.
+
+    **Everything outside the object is painted flat, because it is not a measurement.**
+    :meth:`conveyorad.methods.crop.Crop.paste_back` fills the region outside the Phase 1
+    crop window with the crop map's *own minimum* — a sensible fill, since a zero would rank
+    the belt above the object for a method whose map goes negative, and Phase 1 confines
+    every pixel metric to the object mask so the fill reaches no statistic. But it is a
+    per-frame constant, and it moves as the object enters and leaves (0.076 at the start of
+    a passage against 0.025 in the middle, on part 8). Colouring it against a shared scale
+    therefore repaints the whole background frame to frame, which reads as the map changing
+    when nothing has. Under the old per-frame stretch it was always the minimum, so it was
+    always black and the problem was invisible.
     """
     if span is None:
         values = amap[inside] if inside.any() else amap
@@ -94,7 +105,8 @@ def heat(amap: np.ndarray, inside: np.ndarray, shape, span=None) -> np.ndarray:
         lo, hi = span
     norm = np.clip((amap - lo) / max(1e-9, hi - lo), 0, 1)
     small = cv2.applyColorMap((norm * 255).astype(np.uint8), cv2.COLORMAP_INFERNO)
-    return cv2.resize(small, (shape[1], shape[0]), interpolation=cv2.INTER_LINEAR)
+    small[~inside] = (32, 32, 32)  # flat: outside the object is fill, not model output
+    return cv2.resize(small, (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST)
 
 
 def render(record, frame, dump: Path, width: int, span=None):
@@ -200,8 +212,8 @@ def render(record, frame, dump: Path, width: int, span=None):
             hud, text, (12, 32 + i * 34), cv2.FONT_HERSHEY_SIMPLEX, 0.62, WHITE, 1, cv2.LINE_AA
         )
     legend = (
-        "cyan object mask   green ground-truth defect   "
-        "red map max inside object   yellow object frame"
+        "cyan object mask   green ground-truth defect   red map max inside object   "
+        "yellow object frame   grey = outside the object, not measured"
     )
     strip = np.zeros((34, panel.shape[1], 3), dtype=np.uint8)
     cv2.putText(
