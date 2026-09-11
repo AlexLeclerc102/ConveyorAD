@@ -632,6 +632,36 @@ figure the sweep prints carries a passage-level bootstrap interval for that reas
 the bootstrap resamples passages, not object groups — the test set has three groups, which
 is too few to resample — so the intervals are optimistic to that extent.
 
+**Reliability-weighted fusion — measured, and it does not have anywhere to help.** The idea
+is to weight each camera by its own validation-measured separability instead of pooling
+equally (`conveyorad.methods.fusion.reliability_weights`, `scripts/reliability_fusion.py`).
+That weight needs a validation set with real defects in it, and almost none of the four
+splits has one: the one-class splits' validation is OK-only by design, precisely so an
+operating point can be set without touching a defect (§7.4 above). Only the supervised
+splits carry validation labels, and only SuperSimpleNet has a supervised path (§7) — so
+`supersimplenet` / `supervised_all` is the one configuration where the weight is not a leak.
+And there, passage is already saturated (1.000 on every camera, §9), so the only units left
+to test it on are frame and pixel, pooling all three cameras' test scores into one ROC / one
+pixel accumulator rather than averaging three separate per-camera numbers:
+
+| fusion | frame AUROC | pixel AUROC |
+|---|---:|---:|
+| unweighted (raw pool) | **0.879** | **0.896** |
+| zscored (equal vote after calibration) | 0.840 | 0.876 |
+| reliability-weighted | 0.840 | 0.876 |
+
+Every camera's validation AUROC on this split is 0.997-1.000, so the weight it implies is
+0.997-1.002 per camera — indistinguishable from equal, and reliability-weighted fusion
+collapses to the z-scored baseline. That baseline is worse than raw pooling at both units,
+the same effect the calibration finding above describes: there is no weak camera here to
+down-weight, so standardising the scale just hands full-strength influence to noise it used
+to suppress. The methods this would actually help — PatchCore and EfficientAD, both near
+chance on camera_2 — have no supervised split, so their reliability cannot be measured this
+way without scoring the weight against the same test defects the fusion is graded on. The
+honest conclusion is not "needs a better weight function": the one case where the weight is
+measurable has nothing to fix, and the case with something to fix has no legitimate way to
+measure it from this dataset's splits.
+
 All of this is scored by the harness in §8, which every method plugs into by returning one
 score (and optionally one anomaly map) per image.
 
@@ -1047,12 +1077,17 @@ Four things this first cross-method table already says about the benchmark:
   single camera, fusion is level or better for three of the four.
 
   The honest open problem is narrower: **fusion is dominated by its weakest member exactly
-  when there is one.** Reliability-weighted fusion (§7.4) now has to beat 1.000 on Dinomaly,
-  and is only exercised by the two methods with a broken camera_2. Note also what *not* to
-  conclude from the sweep: `min` across cameras scores well for PatchCore (0.940) because
-  demanding all three cameras agree suppresses camera_2's false positives — but a defect
-  visible to one camera only is what this dataset is built around, and "do all cameras find
-  this part odd?" is the object-identity question wearing a fusion rule as a hat.
+  when there is one.** Reliability-weighted fusion (§7.4) was the candidate fix, and it is
+  now measured, not open: it needs a validation set with real defects to measure
+  "reliability" from, which only the supervised splits have, and the one supervised method
+  (SuperSimpleNet) is not the one with a broken camera_2 — so on the only split where the
+  weight is not a leak, there is nothing for it to fix, and it loses to plain pooling for
+  the same reason z-scoring does two bullets up. See §7.4 for the numbers. Note also what
+  *not* to conclude from the earlier sweep: `min` across cameras scores well for PatchCore
+  (0.940) because demanding all three cameras agree suppresses camera_2's false positives —
+  but a defect visible to one camera only is what this dataset is built around, and "do all
+  cameras find this part odd?" is the object-identity question wearing a fusion rule as a
+  hat.
 * **Pooling choice matters most where the method is weakest.** For PatchCore on camera_2 the
   passage AUROC rises monotonically from `max` 0.500 to `top5` 0.530 to `mean` 0.570, the
   single-frame-false-positive regime §8 warns about; on camera_0 all three agree at 0.920.

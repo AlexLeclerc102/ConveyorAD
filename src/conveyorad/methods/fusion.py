@@ -42,6 +42,29 @@ method's scales could correlate with reliability the other way. Calibration is a
 choice, not a protocol one. It is fitted on **normal validation frames only**: the one-class
 splits ship an OK-only validation set precisely so an operating point can be set without
 touching a defect. See README section 9.
+
+**Reliability weighting was the last unmeasured claim of this module, and it does not
+survive contact with the one split it can actually be tested on.**
+:func:`reliability_weights` turns each camera's *labelled* validation AUROC into a weight —
+the "validation-measured separability" this section always meant — but almost no split ships
+one. The one-class splits' validation is OK-only by construction (§7.4), so there are no
+defects to measure separability against without touching the test set. Only the supervised
+splits carry real validation labels, and only SuperSimpleNet has a supervised path (§7); so
+``supersimplenet`` / ``supervised_all`` is the *only* configuration where this function's
+input is not a leak. Measured there (``scripts/reliability_fusion.py``, pooling all three
+cameras' test frames into one ROC — the honest fused baseline, not a mean of three separate
+ones): validation AUROC is 0.997-1.000 on every camera, so the weights it produces are
+0.997-1.002 — indistinguishable from equal. There is no weak camera to down-weight on this
+split, so reliability weighting collapses to the z-scored baseline, which is **worse** than
+unweighted pooling at both units it was aimed at (frame 0.840 vs 0.879, pixel 0.876 vs
+0.896) — the same z-scoring-hurts-PatchCore effect two paragraphs up, for the same reason.
+
+The methods that *do* have a weak camera (PatchCore and EfficientAD, both near chance on
+camera_2) have no supervised split, so their reliability cannot be measured this way without
+scoring the weight against the same test defects the fusion is then graded on. That is the
+honest shape of the open problem: the only measurable case has nothing to fix, and the case
+with something to fix is not measurable — not "insufficient tuning," a mismatch between what
+this dataset's splits can supply and what the method needs to be told.
 """
 
 from __future__ import annotations
@@ -152,6 +175,31 @@ class FusedPredictor:
             # and its pixel numbers stay per-camera comparisons only.
             amap = (amap - self.calibration.center[camera]) / self.calibration.scale[camera]
         return FramePrediction(score=float(score), anomaly_map=amap)
+
+
+def reliability_weights(
+    val_scores: dict[str, Sequence[float]],
+    val_labels: dict[str, Sequence[int]],
+) -> dict[str, float]:
+    """Per-camera weight from validation-measured separability (README §7.4).
+
+    ``val_scores``/``val_labels`` must carry **real** labels — only the supervised splits
+    ship a validation set with defects, since the one-class splits' validation is OK-only by
+    design (:func:`calibrate_from_normal_frames`). Separability is that camera's own
+    validation frame AUROC; a camera at or below chance gets weight 0 rather than a negative
+    one. Weights are normalised to mean 1 so a fully-reliable set of cameras reproduces
+    unweighted pooling exactly, rather than silently rescaling the fused score.
+    """
+    from conveyorad.metrics import roc_auc
+
+    raw = {}
+    for camera, scores in val_scores.items():
+        auroc = roc_auc(np.asarray(list(scores), dtype=float), np.asarray(list(val_labels[camera])))
+        raw[camera] = max(0.0, (auroc if auroc is not None else 0.5) - 0.5)
+    mean = float(np.mean(list(raw.values())))
+    if mean <= 0:
+        return dict.fromkeys(raw, 1.0)
+    return {c: v / mean for c, v in raw.items()}
 
 
 def calibrate_from_normal_frames(

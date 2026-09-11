@@ -15,6 +15,7 @@ from conveyorad.methods.fusion import (
     CameraCalibration,
     FusedPredictor,
     camera_of,
+    reliability_weights,
 )
 
 CAMERAS = ("camera_0", "camera_1", "camera_2")
@@ -81,6 +82,39 @@ def test_a_degenerate_spread_does_not_divide_by_zero():
 def test_fitting_on_an_empty_camera_is_an_error():
     with pytest.raises(ValueError, match="no calibration scores"):
         CameraCalibration.fit({"camera_0": []})
+
+
+def test_reliability_weights_zero_a_chance_camera():
+    """A camera whose validation frames it cannot separate should get no vote at all.
+
+    README §7.4: this is the input a reliability-weighted fusion needs, and it is only
+    measurable where validation carries real defect labels (the supervised splits).
+    """
+    rng = np.random.default_rng(0)
+    perfect = np.r_[rng.normal(0, 1, 50), rng.normal(10, 1, 50)]  # cleanly separable
+    chance = rng.normal(0, 1, 100)  # same distribution regardless of label
+    labels = np.r_[np.zeros(50, int), np.ones(50, int)]
+
+    weights = reliability_weights(
+        {"camera_0": perfect, "camera_1": chance},
+        {"camera_0": labels, "camera_1": labels},
+    )
+    assert weights["camera_1"] == 0.0
+    assert weights["camera_0"] > 0.0
+
+
+def test_reliability_weights_are_equal_when_cameras_are_equally_separable():
+    """Three equally reliable cameras reduce weighting to plain equal-vote pooling."""
+
+    def separable(seed):
+        r = np.random.default_rng(seed)
+        return np.r_[r.normal(0, 1, 50), r.normal(10, 1, 50)]
+
+    labels = np.r_[np.zeros(50, int), np.ones(50, int)]
+    scores = {c: separable(i) for i, c in enumerate(CAMERAS)}
+    weights = reliability_weights(scores, dict.fromkeys(CAMERAS, labels))
+    for w in weights.values():
+        assert w == pytest.approx(1.0, abs=0.05)
 
 
 def test_the_fused_predictor_routes_each_frame_to_its_own_camera(toy_split):
