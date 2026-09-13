@@ -116,6 +116,58 @@ class Split:
                         continue
                     yield frame, label
 
+    # -- segmenter training data (Phase 2) ------------------------------------------
+
+    @property
+    def is_supervised(self) -> bool:
+        """True when the training partition contains defective passages.
+
+        The one-class splits train on OK passages only; the ``supervised_*`` splits also
+        train on NOK ones. This is what decides whether a Phase 2 segmenter may see them.
+        """
+        return any(p.label == "NOK" for p in self.partitions["train"])
+
+    def segmentation_frames(
+        self,
+        partition: Partition = "train",
+        *,
+        camera: str | None = None,
+        include_defective: bool | None = None,
+    ) -> list[Frame]:
+        """Frames a Phase 2 segmenter may train on; each carries its reference object mask.
+
+        README §7: any frame of the split's **train** partition, with its object mask — OK
+        passages only on a one-class split, OK **and** NOK on a supervised one, where the
+        defect labels are already public and a segmenter that has seen a missing screw
+        learns that the part is still the whole part. ``val`` is allowed too, for checkpoint
+        selection; ``test`` never is.
+
+        ``include_defective`` defaults to :attr:`is_supervised`. Pass ``False`` on a
+        supervised split for the OK-only ablation, which separates anomaly supervision from
+        a segmenter that has seen defects. ``True`` on a one-class split raises: it has no
+        defective passages to include, so asking for them is a mistake about the split.
+
+        Frames with an empty object mask are kept — they are the only examples of "no
+        object here" a segmenter will see. The mask is at ``frame.object_mask``.
+        """
+        if partition == "test":
+            raise ValueError("a segmenter may not train or select on the test partition")
+        if include_defective is None:
+            include_defective = self.is_supervised
+        elif include_defective and not self.is_supervised:
+            raise ValueError(
+                f"{self.name!r} is a one-class split: its training partition has no defective "
+                "passages, and it may not use any"
+            )
+        frames: list[Frame] = []
+        for passage in self.partitions[partition]:
+            if passage.label == "NOK" and not include_defective:
+                continue
+            for camera_id, view in sorted(passage.views.items()):
+                if camera is None or camera_id == camera:
+                    frames.extend(view.frames)
+        return frames
+
     # -- unit 2: one camera's sequence of one passage -------------------------------
 
     def views(
