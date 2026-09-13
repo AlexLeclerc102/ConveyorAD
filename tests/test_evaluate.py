@@ -106,6 +106,38 @@ def test_phase_1_drops_frames_with_no_object(toy_split, tiny_dataset, monkeypatc
     assert phase2.n_frames == phase1.n_frames + 1
 
 
+def test_defect_pixels_outside_the_object_mask_still_count(toy_split, tiny_dataset):
+    """The reference object mask does not contain every defect (README §6, issue 8).
+
+    Cut the defect out of one frame's object mask, the way the real masks cut out a missing
+    screw's socket: the pixel metrics must count exactly the same positives and negatives,
+    because the region is the object mask united with the defect.
+    """
+    from PIL import Image
+
+    from conveyorad.evaluate import pixel_region
+
+    root, _ = tiny_dataset
+    victim = next(p for p in sorted(root.glob("**/camera_0/*.png")) if p.stem.isdigit())
+    object_path = victim.with_name(f"{victim.stem}_bg.png")
+    original = np.asarray(Image.open(object_path)).copy()
+    defect = np.asarray(Image.open(victim)) > 0
+    before = evaluate(toy_split, Oracle(), phase=1, progress=False).pixel["all"]
+    Image.fromarray(np.where(defect, 0, original).astype(np.uint8)).save(object_path)
+    try:
+        after = evaluate(toy_split, Oracle(), phase=1, progress=False).pixel["all"]
+    finally:
+        Image.fromarray(original).save(object_path)
+    assert (after.n_positive, after.n_negative) == (before.n_positive, before.n_negative)
+
+    obj = np.zeros((4, 4), bool)
+    obj[:2] = True
+    truth = np.zeros((4, 4), bool)
+    truth[1:3, 1] = True
+    assert pixel_region(obj, truth).sum() == 9  # 8 object pixels + the one cut off
+    assert pixel_region(None, truth) is None
+
+
 def test_camera_restriction(toy_split):
     result = evaluate(toy_split, Chance(), phase=1, cameras=["camera_1"], progress=False)
     assert set(result.frame_by_camera) == {"camera_1"}

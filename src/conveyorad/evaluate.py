@@ -397,6 +397,22 @@ def _frame_shape(frame: Frame, object_mask: np.ndarray | None) -> tuple[int, int
     return height, width
 
 
+def pixel_region(object_mask: np.ndarray | None, truth: np.ndarray) -> np.ndarray | None:
+    """The pixels a pixel metric is computed over: the object mask **or** the defect.
+
+    The reference object mask does not contain every defect (README §6, issue 8). A broken
+    terminal slot sits on the part's outline and its polygon runs a few pixels past the
+    mask — 4.1 % of the class's pixels on cameras 0 and 2 — and the mask follows the visible
+    silhouette, so the empty socket of a missing corner screw falls outside it. Scoring over
+    the object mask alone silently drops those positives. The union keeps every negative the
+    object mask defined and adds back exactly the defect pixels it cut off, so no negative
+    changes and no positive is lost.
+    """
+    if object_mask is None:
+        return None
+    return object_mask | truth
+
+
 def _resize_map(anomaly_map: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     """Bring a prediction to ground-truth resolution.
 
@@ -516,8 +532,9 @@ def evaluate(
                 else:  # a normal frame ships no anomaly mask at all
                     truth = np.zeros(_frame_shape(frame, object_mask), dtype=bool)
                 amap = _resize_map(prediction.anomaly_map, truth.shape)
-                pixel_all.add(amap, truth, object_mask)
-                pixel_by_condition[condition].add(amap, truth, object_mask)
+                region = pixel_region(object_mask, truth)
+                pixel_all.add(amap, truth, region)
+                pixel_by_condition[condition].add(amap, truth, region)
 
             if recorder is not None:
                 recorder(

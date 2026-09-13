@@ -345,7 +345,8 @@ class PixelAccumulator:
         """Add one frame.
 
         ``scores`` and ``truth`` are full-frame arrays; ``valid`` restricts scoring to a
-        region of interest (Phase 1 passes the object mask, Phase 2 passes ``None``).
+        region of interest (the harness passes the object mask united with the defect, see
+        :func:`conveyorad.evaluate.pixel_region`; ``None`` scores the whole frame).
         Regions for PRO are taken from ``truth`` *before* masking, then intersected, so a
         defect is never silently split into two regions by the valid mask.
         """

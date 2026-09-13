@@ -176,6 +176,12 @@ places. **It is not exact**, and it is deliberately treated as an *input* (Phase
 benchmark) rather than as an evaluated target. 14 frames have an entirely empty object
 mask — the part is out of frame or the propagation failed.
 
+**It does not contain every defect.** It follows the part's visible silhouette, so a defect
+on the outline pokes out of it and the empty socket of a missing screw can be cut out of it
+entirely; four frames have a collapsed mask of 5–7 px with the part in full view. The pixel
+metrics therefore score over the object mask **united with** the anomaly mask — see §6,
+issue 8.
+
 ### `annotations.json` — COCO polygons
 One file per camera view (138 files), in COCO instance-segmentation format. Polygon
 coordinates are in full-image (2456 × 1842) pixel space and agree with the rasterised PNG
@@ -326,10 +332,15 @@ the dataset tree in `conveyorad_data_backups/`).
 | 5 | No per-pixel anomaly *type* ground truth | **fixed** — `{frame}_type.png` now shipped | `rasterize_typed_masks.py` |
 | 6 | Repair backups left inside the dataset | **fixed** — moved to a sibling directory | `collect_backups.py` |
 | 7 | **No OK passages for `half_closed_shutter`** | **permanent** — the rig is no longer available | — |
+| 8 | **Object masks do not contain every defect**, and 4 are collapsed (§6.3) | **open** — handled in evaluation | `evaluate.pixel_region` |
 
 Issue 7 cannot be fixed and should be treated as a property of the dataset rather than a
 defect to be resolved. It affects only view- and passage-level metrics for that one
 condition; frame-level and pixel-level evaluation are unaffected. See §7.
+
+Issue 8 is left in the data and absorbed by the protocol rather than repaired: the masks
+are SAM 2 output (§3), and redrawing them by hand would make the Phase 1 input a different
+object from the one every existing run was given.
 
 Two further findings are **not** defects, and the checker reports them as notes so they do
 not get "fixed" by mistake:
@@ -420,6 +431,57 @@ Two consequences:
    and 78 on part 8). The two populations are separated by a wide empty area band —
    dots reach at most 459 / 290 / 778 px on cameras 0 / 1 / 2, the stripe starts at
    1 181 / — / 1 921 px — and the script asserts that band is empty before editing.
+
+### 6.3 Defects outside the object mask
+
+Measured over all 3 182 frames with an anomaly mask: the fraction of anomaly pixels
+(`{frame}.png`) that fall outside the object mask (`{frame}_bg.png`), by defect class, taken
+from `{frame}_type.png`.
+
+| class | camera_0 | camera_1 | camera_2 | test set only (0 / 1 / 2) |
+|---|---:|---:|---:|---:|
+| `broken_terminal_slot` | **4.10 %** | 0.003 % | **4.10 %** | 4.13 / 0.004 / 4.35 % |
+| `missing_screw` | 0.08 % | 0.85 % | **3.61 %** | 0.11 / 0.43 / 0 % |
+| `ink_mark` | 0.02 % | 0.06 % | 0.08 % | same — test only |
+
+Three different causes, found by looking at the worst frames:
+
+* **Terminal slots straddle the outline.** The slots sit on the connector's edge, and
+  the polygon runs a few pixels past the mask. 78–100 % of the outside pixels are within
+  5 px of the mask, all within 25 px. Parts 3 and 4, cameras 0 and 2; small, spread over
+  ~400 frames, and **in the test set**.
+* **The mask cuts out a missing screw's socket.** On part 1 (passages `…152838` and
+  `…152917`, camera_2) the defect box covers the empty socket at the end of the part, and
+  the mask follows the silhouette around it: 15–27 % of the defect is outside over the last
+  frames of the passage. This is the failure the Phase 2 rules worry about in a *predicted*
+  mask (§7), present in the reference. Part 1 is train-only in every split.
+* **Four collapsed masks.** The part is fully in view and the mask has 5–7 pixels, so 100 %
+  of the defect is "outside": `nominal/1/exp_20250812_152838/camera_2/000036`,
+  `nominal/1/exp_20250812_152917/camera_1/000037`,
+  `nominal/1/exp_20250812_152917/camera_2/000051` and
+  `nominal/2/exp_20250812_153636/camera_0/000041` — the last one in the test set. They are
+  not among the 14 empty frames noted above, because they are not empty, so Phase 1
+  keeps them and centres its crop on a handful of stray pixels.
+
+**What the harness does about it.** Pixel metrics are computed over **object mask ∪ anomaly
+mask** in both phases (`conveyorad.evaluate.pixel_region`). Every negative is the same as
+over the object mask alone; the union adds back only the defect pixels the mask cut off.
+Frame labels come from the anomaly mask and were never affected.
+
+**Consequences worth knowing.**
+
+* Phase 1 pixel numbers written before this change counted those pixels as outside the
+  region, so they are not exactly comparable with runs after it. The difference is
+  concentrated in `broken_terminal_slot` on cameras 0 and 2.
+* A method that suppresses its map outside the given object mask — all four reference
+  methods do, before taking the image score (§9) — scores those added positives at its
+  floor. That is the honest cost of trusting the mask, and it now shows in pixel AUROC and
+  PRO instead of being hidden by the region.
+* A segmenter trained on these masks (Phase 2) learns to cut a missing screw's socket out
+  of the part. That is what the reference does, so segmentation IoU does not penalise it;
+  the anomaly metrics do.
+
+Reproduce with `scripts/defect_outside_object.py`.
 
 ---
 
@@ -809,8 +871,9 @@ writer.close(headline=result.headline)
 ### `phase` is a required part of the protocol
 
 * **`phase=1`** passes the object mask as the region of interest: pixel metrics are
-  computed over object pixels only, and the 14 frames whose object mask is empty are
-  dropped, since there is nothing to inspect. The test set is 2 408 frames.
+  computed over object pixels plus any defect pixel the mask misses (§6.3), and the 14
+  frames whose object mask is empty are dropped, since there is nothing to inspect. The
+  test set is 2 408 frames.
 * **`phase=2`** currently scores the whole frame, belt and distractors included, and keeps
   those frames — an empty belt is a legitimate normal image. The test set is 2 422 frames.
 
