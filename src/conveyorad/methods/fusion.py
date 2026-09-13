@@ -215,15 +215,33 @@ def calibrate_from_normal_frames(
     *,
     kind: CalibrationKind = DEFAULT_CALIBRATION,
     batch_size: int = 8,
+    segmenter=None,
 ) -> CameraCalibration:
-    """Score each camera's normal validation frames and fit the transform."""
+    """Score each camera's normal validation frames and fit the transform.
+
+    With a ``segmenter`` (Phase 2) the frames go through the same segmenter-plus-crop
+    pipeline as the test frames, blind, so the operating point is set on the scores the run
+    will actually produce rather than on reference-mask crops it will never see.
+    """
+    from conveyorad.evaluate import blind
+
     scores: dict[str, list[float]] = {}
     for camera, frames in frames_by_camera.items():
         method = methods[camera]
+        predict = method.predict
+        if segmenter is not None:
+            from conveyorad.methods.pipeline import Pipeline
+
+            pipeline = Pipeline({camera: method}, segmenter=segmenter, with_maps=False)
+            frames = [blind(f) for f in frames]
+
+            def predict(chunk, with_maps=False, pipeline=pipeline):
+                return pipeline.predict_batch(chunk)
+
         collected: list[float] = []
         for start in range(0, len(frames), batch_size):
             chunk = list(frames[start : start + batch_size])
-            collected += [p.score for p in method.predict(chunk, with_maps=False)]
+            collected += [p.score for p in predict(chunk, with_maps=False)]
         scores[camera] = collected
     return CameraCalibration.fit(scores, kind=kind)
 

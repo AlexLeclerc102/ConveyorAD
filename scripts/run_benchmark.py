@@ -1,10 +1,12 @@
-"""Train a reference method and score it with the harness.
+"""Train a reference method and score it with the harness, in either phase.
 
     uv run python scripts/run_benchmark.py --method patchcore --split one_class_nominal
     uv run python scripts/run_benchmark.py --method patchcore --protocol joint
     uv run python scripts/run_benchmark.py --method dinomaly --set image_size=392 --device cuda
     uv run python scripts/run_benchmark.py --method supersimplenet --split supervised_all \
         --set supervised=true
+    uv run python scripts/run_benchmark.py --method dinomaly --phase 2 \
+        --segmenter outputs/segmenters/one_class_nominal/ok/segmenter.pt
 
 Three protocols, as README section 7.4 sets out. ``per-camera`` fits one model per camera and
 reports the three separately — the default, because the views differ enough in scale and
@@ -15,20 +17,30 @@ arrangement that answers the passage-level question honestly: a single camera ca
 part 7's stripe in two test passages, so its passage ceiling is 0.950-0.975, while all three
 together see every defect and the ceiling is a real 1.000.
 
-Checkpoints and results land under ``outputs/runs/{method}/{split}/{protocol}/{unit}/``.
+**Phase 2** (README §7) puts a segmenter in front of the same anomaly checkpoint: the crop is
+centred on the *predicted* mask with the checkpoint's own per-camera window, so the Phase 1
+checkpoints under ``--checkpoints`` are reused as they are — an anomaly model is only fit if
+none exists, and then on the reference masks of the training frames, which training may use.
+The segmenter is a checkpoint from ``scripts/train_segmenter.py``, or ``oracle`` for the
+reference masks (the run that attributes the Phase 1 -> Phase 2 gap). Frames are scored one
+at a time with no prefetch, as the streaming rule requires; results go under
+``outputs/runs_phase2`` by default so they never overwrite Phase 1's.
+
+Checkpoints land under ``{checkpoints}/{method}/{split}/{protocol}/{unit}/`` and results under
+``{out}/{method}/{split}/{protocol}/{unit}/``; in Phase 1 both default to ``outputs/runs``.
 Re-running reuses a checkpoint that is already there unless ``--refit`` is passed.
 
-Every ``result.json`` also carries training time and per-device inference latency:
-training time is measured whenever a checkpoint is actually fit (and persisted in the
-checkpoint itself, so a later run that reuses it still reports it); inference latency is
-measured separately after evaluation, once per available device (CUDA and CPU), by
-reloading the checkpoint on each — pass ``--no-time-inference`` to skip that and save the
-reload cost.
+Every ``result.json`` carries training time and the **whole-pipeline cost** of README §7 —
+peak GPU and host memory, batch-1 latency (mean, p95) from JPEG decode to score and map,
+throughput, parameters, device, and whether it meets the 22 ms/frame budget — measured after
+evaluation on every available device, each in a fresh process that reloads the checkpoints.
+``--no-time-inference`` skips it; ``scripts/backfill_cost.py`` adds it to older runs.
 """
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 import time
@@ -36,7 +48,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.evaluate import DEFAULT_POOLING, evaluate
+from conveyorad.cost import DEFAULT_TIMED_FRAMES, DEFAULT_WARMUP_FRAMES, budget_fields
+from conveyorad.evaluate import DEFAULT_POOLING, evaluate, stream_frames
 from conveyorad.index import CAMERAS, default_data_root
 from conveyorad.methods import available_methods, get_method
 from conveyorad.methods.fusion import DEFAULT_CALIBRATION
@@ -51,80 +64,50 @@ ORACLE_PASSAGE_CEILING = {"camera_0": 0.975, "camera_1": 0.950, "camera_2": 0.97
 #: the per-camera ceilings above this one is not reduced by anything in the data.
 FUSED_PASSAGE_CEILING = 1.000
 
-#: Frames timed per device for the inference-time report. Small on purpose — this measures
-#: latency, not throughput, and reloading a checkpoint per device is already the expensive
-#: part of the measurement.
-TIMING_FRAMES = 16
+#: Where each phase writes results unless ``--out`` says otherwise.
+DEFAULT_OUT = {1: "outputs/runs", 2: "outputs/runs_phase2"}
 
 
 def measure_inference_timing(
-    cls, path: Path, frames: list, *, with_maps: bool, n_frames: int = TIMING_FRAMES
-) -> dict[str, float]:
-    """Mean seconds/frame on every available device, by reloading the checkpoint each time.
-
-    A method's own checkpoint already carries everything :meth:`Method.load` needs, so this
-    costs one extra load per device rather than a second training run.
-    """
-    import torch
-
-    devices = ["cuda", "cpu"] if torch.cuda.is_available() else ["cpu"]
-    sample = frames[: n_frames + 1]
-    timing = {}
-    for device in devices:
-        method = cls.load(path, device=device)
-        timing[device] = method.benchmark_inference(sample, with_maps=with_maps, n_frames=n_frames)
-    return timing
-
-
-def measure_fused_inference_timing(
-    cls,
-    camera_paths: dict[str, Path],
-    calibration,
-    frames_by_camera: dict[str, list],
+    method: str,
+    checkpoints: dict[str, Path],
+    split,
+    partition: str,
+    cameras: list[str] | None,
     *,
     with_maps: bool,
-    n_frames: int = TIMING_FRAMES,
-) -> dict[str, float]:
-    """Same idea as :func:`measure_inference_timing`, for the fused 3-camera predictor."""
-    import time
+    phase: int = 1,
+    segmenter: str | None = None,
+    devices: list[str] | None = None,
+    n_frames: int = DEFAULT_TIMED_FRAMES,
+) -> dict:
+    """The whole-pipeline cost of README §7, on every available device.
 
-    import torch
+    Not just the network: the timed call is :class:`~conveyorad.methods.pipeline.Pipeline`
+    on a frame on disk, so JPEG decode, the segmenter (Phase 2), the crop, the model and the
+    paste back to native resolution are all inside it, with the preprocessing cache off.
+    Each device gets a fresh process that reloads the checkpoints — see
+    :mod:`conveyorad.cost` for why — so this costs one load per device and no retraining.
+    """
+    from conveyorad.cost import measure_cost, timing_sample
+    from conveyorad.methods.pipeline import load_pipeline
 
-    from conveyorad.methods.fusion import FusedPredictor
-
-    devices = ["cuda", "cpu"] if torch.cuda.is_available() else ["cpu"]
-    timing = {}
-    for device in devices:
-        methods = {camera: cls.load(path, device=device) for camera, path in camera_paths.items()}
-        predictor = FusedPredictor(
-            predictors={
-                camera: (lambda f, m=method: m.predict([f], with_maps=with_maps)[0])
-                for camera, method in methods.items()
-            },
-            calibration=calibration,
-        )
-        # Round-robin across cameras so the sample looks like a real passage stream rather
-        # than n_frames of a single camera's model.
-        sample = []
-        per_camera = n_frames // len(CAMERAS) + 1
-        for i in range(per_camera):
-            for camera in CAMERAS:
-                pool = frames_by_camera[camera]
-                if i < len(pool):
-                    sample.append(pool[i])
-        sample = sample[: n_frames + 1] or sample[:1]
-        for frame in sample[:1]:
-            predictor(frame)
-        timed = sample[1:] or sample[:1]
-        if device == "cuda":
-            torch.cuda.synchronize()
-        started = time.time()
-        for frame in timed:
-            predictor(frame)
-        if device == "cuda":
-            torch.cuda.synchronize()
-        timing[device] = (time.time() - started) / len(timed)
-    return timing
+    sample = timing_sample(
+        split,
+        partition,
+        cameras,
+        DEFAULT_WARMUP_FRAMES + n_frames,
+        require_object=phase == 1,
+        blind_frames=phase == 2,
+    )
+    builder = functools.partial(
+        load_pipeline,
+        method=method,
+        checkpoints={camera: str(path) for camera, path in checkpoints.items()},
+        segmenter=segmenter,
+        with_maps=with_maps,
+    )
+    return {**budget_fields(), **measure_cost(builder, sample, devices=devices, n_frames=n_frames)}
 
 
 def parse_overrides(pairs: list[str]) -> dict:
@@ -141,9 +124,15 @@ def parse_overrides(pairs: list[str]) -> dict:
     return out
 
 
-def train_frames(split, partition: str, camera: str | None, phase: int) -> list:
-    """Training inputs: Phase 1 needs the object present, since it defines the crop."""
-    return [f for f, _ in split.frames(partition, camera=camera, require_object=(phase == 1))]
+def train_frames(split, partition: str, camera: str | None, phase: int = 1) -> list:
+    """Anomaly-model training inputs: frames with the object present, since it defines the crop.
+
+    Both phases: a Phase 2 pipeline's anomaly model is a Phase 1 checkpoint, trained on the
+    reference masks of the training frames. ``phase`` is accepted for older callers and no
+    longer changes anything.
+    """
+    del phase
+    return [f for f, _ in split.frames(partition, camera=camera, require_object=True)]
 
 
 def fit_or_load(cls, config_kwargs, *, frames, val_frames, path: Path, refit: bool, device: str):
@@ -200,61 +189,113 @@ def check_supervision(cls, split, overrides: dict, allow_unlabelled_defects: boo
     )
 
 
+def predictor_for(methods: dict, args, split, *, segmenter, cameras: list[str] | None):
+    """The harness-facing predictor over ``methods`` (camera -> model, or ANY_CAMERA).
+
+    Phase 1 prefetches batches in the harness's own streaming order, which is allowed there
+    and much faster. Phase 2 scores one frame at a time through a :class:`Pipeline`.
+    """
+    from conveyorad.methods.pipeline import ANY_CAMERA, Pipeline
+
+    with_maps = not args.no_maps
+    if args.phase == 2:
+        return Pipeline(methods, segmenter=segmenter, with_maps=with_maps)
+    if ANY_CAMERA in methods:
+        order = stream_frames(split, args.partition, cameras, require_object=True)
+        return methods[ANY_CAMERA].predictor(order, with_maps=with_maps)
+    (camera, method), *rest = methods.items()
+    assert not rest, "a Phase 1 per-camera predictor wraps exactly one model"
+    order = stream_frames(split, args.partition, [camera], require_object=True)
+    return method.predictor(order, with_maps=with_maps)
+
+
+def finish(result, args, split, out_dir: Path, *, method_name: str, checkpoints, cameras):
+    """Attach provenance and cost, then write ``result.json`` / ``result.md``."""
+    if args.phase == 2:
+        result.pipeline = {
+            "segmenter": args.segmenter,
+            "anomaly_checkpoints": {c: str(p) for c, p in checkpoints.items()},
+        }
+    if not args.no_time_inference:
+        result.cost = measure_inference_timing(
+            method_name,
+            checkpoints,
+            split,
+            args.partition,
+            cameras,
+            with_maps=not args.no_maps,
+            phase=args.phase,
+            segmenter=args.segmenter if args.phase == 2 else None,
+            devices=args.cost_devices,
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "result.json").write_text(result.to_json())
+    (out_dir / "result.md").write_text(result.to_markdown())
+
+
 def run(args) -> int:
+    from conveyorad.methods.pipeline import ANY_CAMERA, load_segmenter
+
     cls = get_method(args.method)
     split = load_split(args.split, root=args.root)
     overrides = parse_overrides(args.set)
     check_supervision(cls, split, overrides, args.allow_unlabelled_defects)
-    base_kwargs = {"phase": args.phase, "device": args.device, "seed": args.seed, **overrides}
+    # The anomaly model's own ``phase`` is its input geometry, and in both benchmark phases
+    # that is the Phase 1 object crop; the benchmark phase only changes where the mask comes
+    # from at inference.
+    base_kwargs = {"phase": 1, "device": args.device, "seed": args.seed, **overrides}
     if args.cache_dir is not None:
         base_kwargs["cache_dir"] = args.cache_dir or None
 
-    root = Path(args.out) / args.method / args.split
+    checkpoint_root = Path(args.checkpoints) / args.method / args.split
+    root = Path(args.out or DEFAULT_OUT[args.phase]) / args.method / args.split
+    segmenter = load_segmenter(args.segmenter, device=args.device) if args.phase == 2 else None
     results: dict[str, object] = {}
 
-    if args.protocol in ("per-camera", "both"):
-        print(f"\n=== {args.method} / {args.split} / per-camera / phase {args.phase} ===")
+    def fit(camera: str | None, path: Path):
+        return fit_or_load(
+            cls,
+            base_kwargs,
+            frames=train_frames(split, "train", camera),
+            val_frames=train_frames(split, "val", camera),
+            path=path,
+            refit=args.refit,
+            device=args.device,
+        )
+
+    def per_camera_models() -> dict:
         methods = {}
         for camera in CAMERAS:
             print(f"[{camera}]")
-            methods[camera] = fit_or_load(
-                cls,
-                base_kwargs,
-                frames=train_frames(split, "train", camera, args.phase),
-                val_frames=train_frames(split, "val", camera, args.phase),
-                path=root / "per-camera" / camera / "model.pt",
-                refit=args.refit,
-                device=args.device,
-            )
+            methods[camera] = fit(camera, checkpoint_root / "per-camera" / camera / "model.pt")
+        return methods
 
-        def factory(camera: str):
-            method = methods[camera]
-            ordered = train_frames(split, args.partition, camera, args.phase)
-            return method.predictor(ordered, with_maps=not args.no_maps)
-
+    if args.protocol in ("per-camera", "both"):
+        print(f"\n=== {args.method} / {args.split} / per-camera / phase {args.phase} ===")
+        methods = per_camera_models()
         per_camera = {}
         for camera in CAMERAS:
+            predictor = predictor_for(
+                {camera: methods[camera]}, args, split, segmenter=segmenter, cameras=[camera]
+            )
             result = evaluate(
                 split,
-                factory(camera),
+                predictor,
                 phase=args.phase,
                 partition=args.partition,
                 cameras=[camera],
                 pooling=args.pooling,
             )
             result.train_seconds = methods[camera].train_seconds
-            if not args.no_time_inference:
-                sample = train_frames(split, args.partition, camera, args.phase)
-                result.inference_seconds_per_frame = measure_inference_timing(
-                    cls,
-                    root / "per-camera" / camera / "model.pt",
-                    sample,
-                    with_maps=not args.no_maps,
-                )
-            out_dir = root / "per-camera" / camera
-            out_dir.mkdir(parents=True, exist_ok=True)
-            (out_dir / "result.json").write_text(result.to_json())
-            (out_dir / "result.md").write_text(result.to_markdown())
+            finish(
+                result,
+                args,
+                split,
+                root / "per-camera" / camera,
+                method_name=args.method,
+                checkpoints={camera: checkpoint_root / "per-camera" / camera / "model.pt"},
+                cameras=[camera],
+            )
             per_camera[camera] = result
             print()
             print(result.to_markdown())
@@ -264,32 +305,19 @@ def run(args) -> int:
 
     if args.protocol in ("fused", "both"):
         print(f"\n=== {args.method} / {args.split} / fused (3 cameras) / phase {args.phase} ===")
-        from conveyorad.methods.fusion import (
-            build_fused_predictor,
-            calibrate_from_normal_frames,
-        )
+        from conveyorad.methods.fusion import FusedPredictor, calibrate_from_normal_frames
 
-        methods = {}
-        for camera in CAMERAS:
-            print(f"[{camera}]")
-            methods[camera] = fit_or_load(
-                cls,
-                base_kwargs,
-                frames=train_frames(split, "train", camera, args.phase),
-                val_frames=train_frames(split, "val", camera, args.phase),
-                path=root / "per-camera" / camera / "model.pt",
-                refit=args.refit,
-                device=args.device,
-            )
-
+        methods = per_camera_models()
         # Calibrated on the OK-only validation set. The three memory banks / decoders are
         # fitted independently, so their scores share no scale; pooling them raw would let
-        # whichever camera happens to have the widest spread decide every passage.
+        # whichever camera happens to have the widest spread decide every passage. In Phase 2
+        # the validation frames go through the segmenter too.
         print(f"calibrating ({args.calibration}) on normal validation frames")
         calibration = calibrate_from_normal_frames(
             methods,
-            {c: train_frames(split, "val", c, args.phase) for c in CAMERAS},
+            {c: train_frames(split, "val", c) for c in CAMERAS},
             kind=args.calibration,
+            segmenter=segmenter,
         )
         for camera in CAMERAS:
             print(
@@ -297,11 +325,12 @@ def run(args) -> int:
                 f"scale {calibration.scale[camera]:.4f}"
             )
 
-        predictor = build_fused_predictor(
-            methods,
-            {c: train_frames(split, args.partition, c, args.phase) for c in CAMERAS},
-            calibration,
-            with_maps=not args.no_maps,
+        predictor = FusedPredictor(
+            predictors={
+                c: predictor_for({c: methods[c]}, args, split, segmenter=segmenter, cameras=[c])
+                for c in CAMERAS
+            },
+            calibration=calibration,
         )
         result = evaluate(
             split,
@@ -311,18 +340,16 @@ def run(args) -> int:
             pooling=args.pooling,
         )
         result.train_seconds = {c: methods[c].train_seconds for c in CAMERAS}
-        if not args.no_time_inference:
-            result.inference_seconds_per_frame = measure_fused_inference_timing(
-                cls,
-                {c: root / "per-camera" / c / "model.pt" for c in CAMERAS},
-                calibration,
-                {c: train_frames(split, args.partition, c, args.phase) for c in CAMERAS},
-                with_maps=not args.no_maps,
-            )
         out_dir = root / "fused"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "result.json").write_text(result.to_json())
-        (out_dir / "result.md").write_text(result.to_markdown())
+        finish(
+            result,
+            args,
+            split,
+            out_dir,
+            method_name=args.method,
+            checkpoints={c: checkpoint_root / "per-camera" / c / "model.pt" for c in CAMERAS},
+            cameras=None,
+        )
         (out_dir / "calibration.json").write_text(json.dumps(calibration.as_dict(), indent=2))
         results["fused"] = result
         print()
@@ -335,32 +362,25 @@ def run(args) -> int:
 
     if args.protocol in ("joint", "both"):
         print(f"\n=== {args.method} / {args.split} / joint / phase {args.phase} ===")
-        method = fit_or_load(
-            cls,
-            base_kwargs,
-            frames=train_frames(split, "train", None, args.phase),
-            val_frames=train_frames(split, "val", None, args.phase),
-            path=root / "joint" / "model.pt",
-            refit=args.refit,
-            device=args.device,
-        )
-        ordered = train_frames(split, args.partition, None, args.phase)
+        path = checkpoint_root / "joint" / "model.pt"
+        method = fit(None, path)
         result = evaluate(
             split,
-            method.predictor(ordered, with_maps=not args.no_maps),
+            predictor_for({ANY_CAMERA: method}, args, split, segmenter=segmenter, cameras=None),
             phase=args.phase,
             partition=args.partition,
             pooling=args.pooling,
         )
         result.train_seconds = method.train_seconds
-        if not args.no_time_inference:
-            result.inference_seconds_per_frame = measure_inference_timing(
-                cls, root / "joint" / "model.pt", ordered, with_maps=not args.no_maps
-            )
-        out_dir = root / "joint"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / "result.json").write_text(result.to_json())
-        (out_dir / "result.md").write_text(result.to_markdown())
+        finish(
+            result,
+            args,
+            split,
+            root / "joint",
+            method_name=args.method,
+            checkpoints={ANY_CAMERA: path},
+            cameras=None,
+        )
         results["joint"] = result
         print()
         print(result.to_markdown())
@@ -420,12 +440,24 @@ def main() -> int:
         type=int,
         default=1,
         choices=(1, 2),
-        help="1 = the object crop is given; 2 (full frame) is not wired up yet",
+        help="1 = the reference object mask is given; 2 = --segmenter predicts it",
+    )
+    parser.add_argument(
+        "--segmenter",
+        default=None,
+        help="Phase 2: a scripts/train_segmenter.py checkpoint, or 'oracle' (reference masks)",
+    )
+    parser.add_argument(
+        "--checkpoints",
+        default="outputs/runs",
+        help="root of the anomaly checkpoints; Phase 2 reuses Phase 1's from here",
     )
     parser.add_argument("--pooling", default=DEFAULT_POOLING)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--out", default="outputs/runs")
+    parser.add_argument(
+        "--out", default=None, help="results root; default outputs/runs (Phase 1) or _phase2"
+    )
     parser.add_argument("--cache-dir", default=None, help="'' disables the preprocessing cache")
     parser.add_argument("--refit", action="store_true", help="ignore an existing checkpoint")
     parser.add_argument(
@@ -438,19 +470,26 @@ def main() -> int:
     parser.add_argument(
         "--no-time-inference",
         action="store_true",
-        help="skip the per-device inference-latency benchmark (reloads checkpoints, adds time)",
+        help="skip the whole-pipeline cost measurement (reloads checkpoints per device)",
+    )
+    parser.add_argument(
+        "--cost-devices",
+        nargs="*",
+        default=None,
+        help="devices to measure cost on; default cuda (if available) and cpu",
     )
     parser.add_argument(
         "--set", action="append", default=[], metavar="KEY=VALUE", help="method config override"
     )
     args = parser.parse_args()
 
-    if args.phase == 2:
+    if args.phase == 2 and not args.segmenter:
         raise SystemExit(
-            "Phase 2 needs full-frame models, which are not trained yet: the Phase 1 crop "
-            "changes the input distribution, so a Phase 1 checkpoint cannot be reused. "
-            "See the crop module's docstring."
+            "--phase 2 needs --segmenter: a checkpoint from scripts/train_segmenter.py, or "
+            "'oracle' to run the pipeline on the reference masks."
         )
+    if args.phase == 1 and args.segmenter:
+        raise SystemExit("--segmenter is Phase 2 only: Phase 1 is given the reference mask")
     return run(args)
 
 

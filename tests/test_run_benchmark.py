@@ -86,6 +86,18 @@ def test_the_noisy_one_class_setting_can_be_opted_into(defective_train, capsys):
     assert "NOISY ONE-CLASS" in capsys.readouterr().out
 
 
+def test_phase_2_runs_need_a_segmenter_and_phase_1_refuses_one(monkeypatch):
+    """Phase 2 is no longer refused outright; it is refused without its segmentation stage."""
+    monkeypatch.setattr(sys, "argv", ["run_benchmark.py", "--method", "patchcore", "--phase", "2"])
+    with pytest.raises(SystemExit, match="--segmenter"):
+        run_benchmark.main()
+    monkeypatch.setattr(
+        sys, "argv", ["run_benchmark.py", "--method", "patchcore", "--segmenter", "oracle"]
+    )
+    with pytest.raises(SystemExit, match="Phase 2 only"):
+        run_benchmark.main()
+
+
 def test_only_supersimplenet_declares_supervision_support():
     """If this fails, the guard above is now wrong about which methods are affected."""
     pytest.importorskip("torch")

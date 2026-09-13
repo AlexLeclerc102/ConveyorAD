@@ -303,6 +303,9 @@ class EvalResult:
     #: real-time budget it is judged against. Set by ``run_benchmark.py`` after evaluation,
     #: not by the harness, since it needs a fresh process per device.
     cost: dict = field(default_factory=dict)
+    #: Phase 2 provenance written by ``run_benchmark.py``: which segmenter and which anomaly
+    #: checkpoints the pipeline was assembled from. Omitted from ``result.json`` when empty.
+    pipeline: dict = field(default_factory=dict)
 
     # -- convenience ------------------------------------------------------------
 
@@ -342,6 +345,8 @@ class EvalResult:
             "passage": {p: units(g) for p, g in self.passage.items()},
             "skipped": self.skipped,
         }
+        if self.pipeline:
+            doc["pipeline"] = self.pipeline
         if self.segmentation:
             doc["segmentation"] = {k: v.as_dict() for k, v in self.segmentation.items()}
             doc["segmentation_by_condition"] = {

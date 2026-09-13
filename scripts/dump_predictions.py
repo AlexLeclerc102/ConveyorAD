@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 from run_benchmark import train_frames  # noqa: E402
 
-from conveyorad.evaluate import DEFAULT_POOLING, evaluate  # noqa: E402
+from conveyorad.evaluate import DEFAULT_POOLING, evaluate, stream_frames  # noqa: E402
 from conveyorad.index import CAMERAS, default_data_root  # noqa: E402
 from conveyorad.methods.fusion import DEFAULT_CALIBRATION  # noqa: E402
 from conveyorad.predictions import PredictionWriter, predictions_dirname  # noqa: E402
@@ -93,6 +93,11 @@ def dump(
 
 
 def run(args) -> int:
+    if args.phase == 2:
+        raise SystemExit(
+            "Phase 2 dumps need a segmenter, which this script does not load yet. Run "
+            "scripts/run_benchmark.py --phase 2 for the metrics."
+        )
     split = limit(load_split(args.split, root=args.root), args.partition, args.max_passages)
     base_meta = {
         "split": args.split,
@@ -155,7 +160,8 @@ def run(args) -> int:
         if not path.exists():
             raise SystemExit(f"no checkpoint at {path}")
         method = cls.load(path, device=args.device)
-        ordered = train_frames(split, args.partition, None, args.phase)
+        # The harness interleaves the cameras; prime the prefetch in that same order.
+        ordered = stream_frames(split, args.partition, None, require_object=True)
         dump(
             split,
             method.predictor(ordered, with_maps=not args.no_maps),
