@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import ClassVar
 
@@ -142,30 +142,55 @@ class Method(ABC):
 
     # -- inference --------------------------------------------------------------
 
-    def predict(self, frames: Sequence[Frame], *, with_maps: bool = True) -> list[FramePrediction]:
-        """Score a batch of frames, returning native-resolution maps."""
+    def predict(
+        self,
+        frames: Sequence[Frame],
+        *,
+        with_maps: bool = True,
+        object_masks: Sequence[np.ndarray] | None = None,
+    ) -> list[FramePrediction]:
+        """Score a batch of frames, returning native-resolution maps.
+
+        ``object_masks`` — one boolean native-resolution mask per frame — replaces the
+        reference masks this would otherwise read from disk. A Phase 2 pipeline passes its
+        predicted masks here: the crop is centred on them and the map suppressed outside
+        them, exactly as Phase 1 does with the reference. The preprocessing cache is
+        bypassed for the image whenever a crop is involved, because the cached input was
+        cut around the reference mask and would silently undo the prediction.
+        """
         import torch
 
         from conveyorad.methods.data import normalize
 
         if not frames:
             return []
+        if object_masks is not None and len(object_masks) != len(frames):
+            raise ValueError(f"{len(object_masks)} object masks for {len(frames)} frames")
         pre = self.preprocessor()
-        # Phase 2 never touches the object mask, and a dataset used for a reproduction
-        # check (MVTec) does not ship one at all, so it is only read when it is needed.
+        if object_masks is not None and pre.crop is not None:
+            pre = replace(pre, cache_dir=None)
+        # A whole-frame model never touches the object mask, and a dataset used for a
+        # reproduction check (MVTec) does not ship one at all, so it is only read when needed.
         needs_mask = self.config.phase == 1 or self.crop is not None
-        images, object_masks, native_masks = [], [], []
-        for frame in frames:
-            obj = pre.object_mask(frame) if needs_mask else None
+        images, object_masks_model, native_masks = [], [], []
+        for i, frame in enumerate(frames):
+            if not needs_mask:
+                obj = None
+            elif object_masks is not None:
+                obj = np.asarray(object_masks[i], dtype=bool)
+            else:
+                obj = pre.object_mask(frame)
             images.append(pre.image(frame, obj))
             native_masks.append(obj)
             if needs_mask:
-                object_masks.append(pre.mask(obj, frame, obj))
+                object_masks_model.append(pre.mask(obj, frame, obj))
 
         batch = normalize(np.stack(images)).to(self.device)
         weights = None
-        if self.config.phase == 1 and object_masks:
-            weights = torch.from_numpy(np.stack(object_masks)).float().unsqueeze(1).to(self.device)
+        if self.config.phase == 1 and object_masks_model:
+            weights = (
+                torch.from_numpy(np.stack(object_masks_model)).float().unsqueeze(1).to(self.device)
+            )
 
         self.eval()
         with torch.no_grad():
