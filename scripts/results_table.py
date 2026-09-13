@@ -140,46 +140,124 @@ def per_camera_table(runs: dict) -> str:
 
 
 def timing_table(runs: dict, protocol: str) -> str:
-    """Training time and per-device inference latency, one row per method.
+    """Training time, one row per method.
 
-    Training time is a mean over per-camera runs (or a dict-valued fused entry, also
-    averaged) so the row lines up with the headline table's "mean of 3"; inference latency
-    is reported per device since it does not average across cameras — a device is either
-    available on the box or it isn't.
+    A mean over per-camera runs (or a dict-valued fused entry, also averaged) so the row
+    lines up with the headline table's "mean of 3". Inference is no longer here: it is part
+    of the whole-pipeline cost, :func:`cost_table`.
     """
-    lines = [
-        "| Method | train time | inference (GPU) | inference (CPU) |",
-        "|---|---:|---:|---:|",
-    ]
+    lines = ["| Method | train time |", "|---|---:|"]
     any_row = False
     for method, protocols in sorted(runs.items()):
         results = protocols.get(protocol)
         if not results:
             continue
         train_values = []
-        infer: dict[str, list[float]] = {}
         for r in results.values():
             train = r.get("train_seconds")
             if isinstance(train, dict):
                 train_values.extend(v for v in train.values() if v is not None)
             elif train is not None:
                 train_values.append(train)
-            for device, seconds in (r.get("inference_seconds_per_frame") or {}).items():
-                infer.setdefault(device, []).append(seconds)
-        if not train_values and not infer:
+        if not train_values:
             continue
         any_row = True
-        train_str = f"{sum(train_values) / len(train_values):.1f}s" if train_values else "–"
-
-        # ``infer`` is bound as a default: the closure outlives this iteration only if
-        # something holds on to it, but a late-binding read here would silently report
-        # the last method's timings for every row.
-        def infer_str(device: str, infer: dict = infer) -> str:
-            values = infer.get(device)
-            return f"{sum(values) / len(values) * 1000:.1f} ms" if values else "–"
-
-        lines.append(f"| {method} | {train_str} | {infer_str('cuda')} | {infer_str('cpu')} |")
+        lines.append(f"| {method} | {sum(train_values) / len(train_values):.1f}s |")
     return "\n".join(lines) if any_row else ""
+
+
+#: 3 cameras x 15 fps on one device, when a run predates storing the budget with its cost.
+REALTIME_SECONDS_PER_FRAME = 1.0 / 45.0
+
+
+def cost_table(runs: dict, protocol: str) -> str:
+    """The whole-pipeline cost of README §7, one row per method and device.
+
+    Per-camera rows average latency and throughput over the three cameras' pipelines (each
+    is one model on one camera's frames) and take the largest peak memory; the budget flag
+    is judged on that mean latency. Latency is only comparable between rows on the same
+    ``device``.
+    """
+    lines = [
+        (
+            "| Method | device | latency mean | p95 | throughput | peak GPU | peak RSS |"
+            " params | ≤ budget |"
+        ),
+        "|---|---|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    any_row = False
+    for method, protocols in sorted(runs.items()):
+        results = protocols.get(protocol)
+        if not results:
+            continue
+        by_device: dict[str, list[dict]] = {}
+        budget = REALTIME_SECONDS_PER_FRAME
+        for r in results.values():
+            cost = r.get("cost") or {}
+            budget = cost.get("realtime_seconds_per_frame", budget)
+            for device, fields in cost.items():
+                if isinstance(fields, dict):
+                    by_device.setdefault(device, []).append(fields)
+        for device, entries in sorted(by_device.items()):
+            any_row = True
+
+            def mean(key: str, entries: list = entries) -> float:
+                return sum(e[key] for e in entries) / len(entries)
+
+            def peak_mb(key: str, entries: list = entries) -> str:
+                values = [e[key] for e in entries if e.get(key) is not None]
+                return f"{max(values) / 2**20:.0f} MB" if values else "–"
+
+            latency = mean("latency_mean_s")
+            params = [e["parameters"] for e in entries if e.get("parameters") is not None]
+            lines.append(
+                f"| {method} | {entries[0].get('device_name', device)} |"
+                f" {latency * 1000:.1f} ms | {mean('latency_p95_s') * 1000:.1f} ms |"
+                f" {mean('throughput_fps'):.1f} fps | {peak_mb('peak_gpu_bytes')} |"
+                f" {peak_mb('peak_rss_bytes')} |"
+                f" {f'{max(params) / 1e6:.1f} M' if params else '–'} |"
+                f" {'yes' if latency <= budget else 'no'} |"
+            )
+    return "\n".join(lines) if any_row else ""
+
+
+def segmentation_table(runs: dict, protocol: str) -> str:
+    """Phase 2: object IoU per condition, and object-present decisions summed over runs."""
+    conditions: list[str] = []
+    for protocols in runs.values():
+        for result in protocols.get(protocol, {}).values():
+            for condition in result.get("segmentation_by_condition", {}):
+                if condition not in conditions:
+                    conditions.append(condition)
+    conditions.sort()
+    if not conditions:
+        return ""
+    lines = [
+        "| Method | IoU | " + " | ".join(conditions) + " | present TP / FP / FN / TN |",
+        "|---|---:|" + "---:|" * len(conditions) + "---|",
+    ]
+    for method, protocols in sorted(runs.items()):
+        results = [r for r in (protocols.get(protocol) or {}).values() if r.get("segmentation")]
+        if not results:
+            continue
+
+        def mean_iou(nodes: list) -> str:
+            values = [n["iou"] for n in nodes if n and n.get("iou") is not None]
+            return fmt(sum(values) / len(values) if values else None)
+
+        cells = [
+            mean_iou([r["segmentation_by_condition"].get(c) for r in results]) for c in conditions
+        ]
+        counts = {
+            k: sum(r["segmentation"]["all"]["object_present"][k] for r in results)
+            for k in ("tp", "fp", "fn", "tn")
+        }
+        lines.append(
+            f"| {method} | {mean_iou([r['segmentation']['all'] for r in results])} | "
+            + " | ".join(cells)
+            + f" | {counts['tp']} / {counts['fp']} / {counts['fn']} / {counts['tn']} |"
+        )
+    return "\n".join(lines)
 
 
 def condition_table(runs: dict, protocol: str) -> str:
@@ -216,7 +294,10 @@ def condition_table(runs: dict, protocol: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", default="outputs/runs")
+    parser.add_argument("--phase", type=int, default=1, choices=(1, 2))
+    parser.add_argument(
+        "--out", default=None, help="default outputs/runs (Phase 1) or outputs/runs_phase2"
+    )
     parser.add_argument("--split", default="one_class_nominal")
     parser.add_argument(
         "--protocol",
@@ -225,20 +306,30 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    runs = load_runs(Path(args.out), args.split)
+    out = args.out or ("outputs/runs" if args.phase == 1 else "outputs/runs_phase2")
+    runs = load_runs(Path(out), args.split)
     if not runs:
-        print(f"no results under {args.out} for split {args.split!r}")
+        print(f"no results under {out} for split {args.split!r}")
         return 1
 
     protocols = PROTOCOLS if args.protocol == "all" else (args.protocol,)
     for protocol in protocols:
         if not any(protocol in p for p in runs.values()):
             continue
-        print(f"\n### {args.split} — Phase 1, {protocol}\n")
+        phases = sorted({r["phase"] for p in runs.values() for r in p.get(protocol, {}).values()})
+        print(f"\n### {args.split} — Phase {'/'.join(map(str, phases))}, {protocol}\n")
         print(headline_table(runs, protocol))
+        segmentation = segmentation_table(runs, protocol)
+        if segmentation:
+            print("\n**Object segmentation** (IoU against the reference mask)\n")
+            print(segmentation)
+        cost = cost_table(runs, protocol)
+        if cost:
+            print("\n**Pipeline cost** (batch 1, JPEG decode to score + map; budget 22 ms/frame)\n")
+            print(cost)
         timing = timing_table(runs, protocol)
         if timing:
-            print("\n**Training time and inference latency**\n")
+            print("\n**Training time**\n")
             print(timing)
         conditions = condition_table(runs, protocol)
         if conditions:

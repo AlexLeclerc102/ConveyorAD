@@ -197,13 +197,24 @@ def page_leaderboard() -> None:
     metric = st.selectbox("Sort / chart by", list(lib.HEADLINE_METRICS), index=0)
     view = view.sort_values(metric, ascending=False, na_position="last")
 
+    formats = {
+        **dict.fromkeys((*lib.HEADLINE_METRICS, "frame_ap", "object_iou"), "{:.3f}"),
+        **dict.fromkeys(("latency_ms", "latency_p95_ms", "fps", "params_m"), "{:.1f}"),
+        **dict.fromkeys(("gpu_mb", "rss_mb"), "{:.0f}"),
+    }
     st.dataframe(
-        view.style.format(dict.fromkeys((*lib.HEADLINE_METRICS, "frame_ap"), "{:.3f}")).apply(
+        view.style.format(formats, na_rep="–").apply(
             lambda f: lib.heat_style(f, 0.5, 1.0, "blues", subset=list(lib.HEADLINE_METRICS)),
             axis=None,
         ),
         width="stretch",
         hide_index=True,
+    )
+    st.caption(
+        "Cost columns are the whole pipeline at batch size 1, JPEG decode to score and map, on "
+        "the GPU when one was measured (`device`); `meets_22ms` is the rig's real-time budget, "
+        "3 cameras × 15 fps. Latency is only comparable between rows on the same device. "
+        "`object_iou` is Phase 2's segmentation against the reference mask."
     )
 
     chart = (

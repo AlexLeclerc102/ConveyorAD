@@ -30,9 +30,45 @@ from conveyorad.predictions import (
 #: Run directories scanned by default, in order. ``runs_nocal`` is a second experiment
 #: root rather than a special case: any directory holding ``{method}/{split}/{unit}/`` may
 #: be added, and runs from different roots are told apart by the root's name.
-DEFAULT_RUN_ROOTS = ("outputs/runs", "outputs/runs_nocal")
+DEFAULT_RUN_ROOTS = ("outputs/runs", "outputs/runs_nocal", "outputs/runs_phase2")
 
 HEADLINE_METRICS = ("frame_auroc", "pixel_auroc", "pro", "passage_auroc")
+
+#: Whole-pipeline cost columns (README §7), from the GPU measurement when there is one.
+COST_METRICS = ("latency_ms", "latency_p95_ms", "fps", "gpu_mb", "rss_mb", "params_m")
+
+#: 3 cameras x 15 fps, for results that predate storing the budget alongside their cost.
+REALTIME_SECONDS_PER_FRAME = 1.0 / 45.0
+
+
+def cost_columns(result: dict) -> dict:
+    """The leaderboard's cost cells for one run: GPU if measured, else CPU, else blanks.
+
+    One device per row, because latency is only comparable on the same device; the full
+    per-device table is in each run's ``result.md``.
+    """
+    cost = result.get("cost") or {}
+    devices = {k: v for k, v in cost.items() if isinstance(v, dict)}
+    chosen = devices.get("cuda") or devices.get("cpu") or next(iter(devices.values()), None)
+    if chosen is None:
+        return {**dict.fromkeys(COST_METRICS), "device": None, "meets_22ms": None}
+    budget = cost.get("realtime_seconds_per_frame", REALTIME_SECONDS_PER_FRAME)
+
+    def mb(value):
+        return None if value is None else value / 2**20
+
+    params = chosen.get("parameters")
+    return {
+        "latency_ms": chosen["latency_mean_s"] * 1000,
+        "latency_p95_ms": chosen["latency_p95_s"] * 1000,
+        "fps": chosen["throughput_fps"],
+        "gpu_mb": mb(chosen.get("peak_gpu_bytes")),
+        "rss_mb": mb(chosen.get("peak_rss_bytes")),
+        "params_m": None if params is None else params / 1e6,
+        "device": chosen.get("device_name", chosen.get("device")),
+        "meets_22ms": chosen["latency_mean_s"] <= budget,
+    }
+
 
 #: The breakdowns ``result.json`` carries, and where each lives inside it.
 BREAKDOWNS = {
@@ -137,6 +173,8 @@ def headline_table(runs: Sequence[Run]) -> pd.DataFrame:
                 "n_frames": result.get("n_frames"),
                 "pooling": result.get("pooling"),
                 "phase": result.get("phase"),
+                "object_iou": (result.get("segmentation") or {}).get("all", {}).get("iou"),
+                **cost_columns(result),
                 "predictions": run.has_predictions,
             }
         )
