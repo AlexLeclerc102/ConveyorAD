@@ -227,6 +227,9 @@ class PredictionWriter:
             "image": self._relative(frame.image),
             "has_map": False,
         }
+        if obs.prediction.object_present is not None:  # Phase 2: the pipeline's segmentation
+            record["object_present"] = bool(obs.prediction.object_present)
+            record["object_iou"] = obs.object_iou
 
         amap = obs.prediction.anomaly_map
         if amap is not None:

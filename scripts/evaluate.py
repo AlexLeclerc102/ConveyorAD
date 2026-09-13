@@ -7,6 +7,12 @@
 With a baseline this is the harness's own smoke test: ``oracle`` must come out at 1.000
 everywhere and ``chance`` at ~0.5. Real methods import :func:`conveyorad.evaluate.evaluate`
 directly rather than going through this script.
+
+A Phase 2 predictor has to return an object mask, and none of the baselines segments
+anything, so ``--phase 2`` pairs the baseline with the reference-mask segmenter
+(:class:`conveyorad.segmentation.OracleSegmenter`): segmentation IoU comes out at 1.000 and
+every anomaly number must equal Phase 1's, apart from the frames without an object that
+Phase 2 keeps.
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ def main() -> int:
         type=int,
         default=1,
         choices=(1, 2),
-        help="1 = object mask given (pixel metrics on object pixels only); 2 = end to end",
+        help="1 = object mask given; 2 = mask predicted (here: by the reference-mask oracle)",
     )
     parser.add_argument("--noise", type=float, default=0.0, help="oracle only: 0 = perfect")
     parser.add_argument("--no-maps", action="store_true", help="image level only, much faster")
@@ -57,6 +63,11 @@ def main() -> int:
     elif args.baseline == "chance":
         kwargs = {"with_maps": not args.no_maps}
     predictor = factory(**kwargs)
+    if args.phase == 2:
+        from conveyorad.baselines import WithSegmenter
+        from conveyorad.segmentation import OracleSegmenter
+
+        predictor = WithSegmenter(predictor, OracleSegmenter())
 
     result = evaluate(
         split,

@@ -70,7 +70,7 @@ this dataset's splits can supply and what the method needs to be told.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import numpy as np
@@ -154,6 +154,11 @@ class FusedPredictor:
     predictors: dict[str, object]
     calibration: CameraCalibration
 
+    @property
+    def sees_future(self) -> bool:
+        """Whether any camera's predictor prefetches; see :class:`conveyorad.evaluate.Predictor`."""
+        return any(getattr(p, "sees_future", False) for p in self.predictors.values())
+
     def __call__(self, frame: Frame) -> FramePrediction:
         camera = camera_of(frame)
         try:
@@ -174,7 +179,9 @@ class FusedPredictor:
             # passage AUROC. Percentile calibration has no affine form, so it is left alone
             # and its pixel numbers stay per-camera comparisons only.
             amap = (amap - self.calibration.center[camera]) / self.calibration.scale[camera]
-        return FramePrediction(score=float(score), anomaly_map=amap)
+        # ``replace`` rather than a fresh prediction, so a Phase 2 pipeline's object mask and
+        # object-present decision survive the calibration.
+        return replace(prediction, score=float(score), anomaly_map=amap)
 
 
 def reliability_weights(

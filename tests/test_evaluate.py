@@ -5,9 +5,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from conveyorad.baselines import Chance, Oracle
+from conveyorad.baselines import Chance, Oracle, WithSegmenter
 from conveyorad.evaluate import FramePrediction, evaluate, evaluate_per_camera
 from conveyorad.index import CAMERAS
+from conveyorad.segmentation import OracleSegmenter
 
 
 def test_toy_split_has_the_shape_the_tests_assume(toy_split):
@@ -31,7 +32,8 @@ def test_toy_split_has_the_shape_the_tests_assume(toy_split):
 
 @pytest.mark.parametrize("phase", [1, 2])
 def test_oracle_is_perfect_at_every_unit(toy_split, phase):
-    result = evaluate(toy_split, Oracle(), phase=phase, progress=False)
+    predictor = Oracle() if phase == 1 else WithSegmenter(Oracle(), OracleSegmenter())
+    result = evaluate(toy_split, predictor, phase=phase, progress=False)
     assert result.frame["all"].auroc == pytest.approx(1.0)
     assert result.frame["all"].ap == pytest.approx(1.0)
     assert result.pixel["all"].auroc == pytest.approx(1.0, abs=1e-3)
@@ -100,7 +102,9 @@ def test_phase_1_drops_frames_with_no_object(toy_split, tiny_dataset, monkeypatc
     Image.fromarray(np.zeros_like(original)).save(victim)
     try:
         phase1 = evaluate(toy_split, Chance(), phase=1, progress=False)
-        phase2 = evaluate(toy_split, Chance(), phase=2, progress=False)
+        phase2 = evaluate(
+            toy_split, WithSegmenter(Chance(), OracleSegmenter()), phase=2, progress=False
+        )
     finally:
         Image.fromarray(original).save(victim)
     assert phase2.n_frames == phase1.n_frames + 1

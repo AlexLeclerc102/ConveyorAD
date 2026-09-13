@@ -114,10 +114,37 @@ class MeanIntensity:
     def __call__(self, frame: Frame) -> FramePrediction:
         from PIL import Image
 
+        if frame.object_mask is None:
+            raise ValueError("mean_intensity reads the given object mask: Phase 1 only")
         image = np.asarray(Image.open(frame.image).convert("L"), dtype=np.float32)
         mask = np.asarray(Image.open(frame.object_mask)) > 0
         value = float(image[mask].mean()) if mask.any() else 0.0
         return FramePrediction(score=-value)
+
+
+@dataclass
+class WithSegmenter:
+    """Makes any Phase 1 predictor a Phase 2 one by adding a segmenter's output.
+
+    For the baselines, whose anomaly score does not depend on the object mask: the anomaly
+    predictor is called unchanged and the segmentation is attached. A real method's crop
+    *does* depend on it, and is wired through :class:`conveyorad.methods.pipeline.Pipeline`
+    instead.
+    """
+
+    predictor: object
+    segmenter: object
+
+    def __call__(self, frame: Frame) -> FramePrediction:
+        out = self.predictor(frame)
+        prediction = out if isinstance(out, FramePrediction) else FramePrediction(float(out))
+        segmentation = self.segmenter(frame)
+        return FramePrediction(
+            score=prediction.score,
+            anomaly_map=prediction.anomaly_map,
+            object_mask=segmentation.mask,
+            object_present=segmentation.present,
+        )
 
 
 BASELINES = {

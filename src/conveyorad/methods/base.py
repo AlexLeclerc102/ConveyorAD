@@ -336,8 +336,17 @@ class SequentialBatchPredictor:
     bounded by the batch, and no guessing about what the harness will ask for next.
 
     A frame the ordering does not contain (which should not happen, but a mismatched
-    ``cameras=`` argument would do it) is scored on its own rather than raising.
+    ``cameras=`` argument would do it) is scored on its own rather than raising. The
+    ordering must be the harness's own — :func:`conveyorad.evaluate.stream_frames` — or
+    every call misses and rescores a whole batch.
+
+    Prefetching means holding frames the harness has not asked for yet. For the four
+    reference methods that is harmless: each frame's score is independent of the others in
+    its batch (every network is in eval mode). The harness cannot verify that of an
+    arbitrary model, so this declares ``sees_future`` and Phase 2 refuses it.
     """
+
+    sees_future = True
 
     def __init__(self, method: Method, frames: Iterable[Frame], *, with_maps: bool = True) -> None:
         self.method = method

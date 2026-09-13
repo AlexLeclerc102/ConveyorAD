@@ -6,17 +6,26 @@ One pass over a split's frames, producing every number the benchmark reports:
   class;
 * **pixel** AUROC / AP / PRO, overall and per condition;
 * **view** and **passage** AUROC / AP, obtained by pooling the frame scores — the coarser
-  units are never predicted directly, so a method only ever has to score single images.
+  units are never predicted directly, so a method only ever has to score single images;
+* in Phase 2, **object segmentation** IoU and object-present decisions, per condition and
+  camera.
 
-Two things the harness refuses to average away:
+Things the harness refuses to average away:
 
 * **Conditions.** ``robustness`` is the point of the dataset; a single mean over a test
   set that is 52 %% nominal would hide it. Conditions where one class is absent at that
   unit are reported as skipped rather than silently given a meaningless AUROC — see
   :meth:`conveyorad.splits.Split.unevaluable_conditions`.
-* **Phases.** Phase 1 hands the model the object mask, so it scores only object pixels and
-  drops the 14 frames where the part is out of view; Phase 2 scores the whole frame and
-  keeps them. Passing the phase is mandatory because the two numbers are not comparable.
+* **Phases.** Phase 1 hands the model the object mask and drops the 14 frames where the
+  part is out of view. Phase 2 gives the pipeline no mask — the frame it receives has
+  :attr:`~conveyorad.index.Frame.object_mask` cleared — requires it to return a predicted
+  mask and an object-present decision, and keeps those frames. Pixel metrics use the
+  reference object mask as their region in both, so the two phases' pixel numbers are
+  comparable. Passing the phase is still mandatory: the image-level numbers are not.
+* **Time.** Frames are fed in the order a line receives them — passage by passage, and
+  within a passage by PTP frame index across all three cameras — one at a time, and view
+  and passage scores are running statistics updated as each frame arrives. Nothing is
+  handed a later frame. See :func:`stream`.
 
 Usage::
 
@@ -30,15 +39,16 @@ Usage::
 
 from __future__ import annotations
 
+import heapq
 import json
 from collections import defaultdict
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field, replace
 from typing import Literal, Protocol
 
 import numpy as np
 
-from conveyorad.index import CAMERAS, Frame, Passage
+from conveyorad.index import CAMERAS, CameraView, Frame, Passage
 from conveyorad.metrics import (
     PixelAccumulator,
     PixelMetrics,
@@ -46,6 +56,7 @@ from conveyorad.metrics import (
     bootstrap_auroc_ci,
     roc_auc,
 )
+from conveyorad.segmentation import SegmentationMetrics, compare_masks
 from conveyorad.splits import Partition, Split, frame_defect_classes, frame_label
 
 Phase = Literal[1, 2]
@@ -69,6 +80,10 @@ Phase = Literal[1, 2]
 #: ``top5`` is the middle ground, and is what to report if single-frame false positives
 #: dominate. A 10% trimmed mean was also swept and is statistically indistinguishable
 #: from ``mean`` (10-11 wins over 30 run x camera pairs), so ``mean`` wins on simplicity.
+#:
+#: These are the offline, whole-array definitions the dump analyses use. The harness itself
+#: pools with :class:`RunningPool`, which computes the same three statistics one frame at a
+#: time.
 POOLERS: dict[str, Callable[[np.ndarray], float]] = {
     "max": lambda s: float(s.max()),
     "mean": lambda s: float(s.mean()),
@@ -76,6 +91,48 @@ POOLERS: dict[str, Callable[[np.ndarray], float]] = {
 }
 
 DEFAULT_POOLING = "mean"
+
+#: ``top5``'s ``k``.
+_TOP_K = 5
+
+
+class RunningPool:
+    """:data:`POOLERS` as streaming statistics: O(1) memory, one update per frame.
+
+    A passage decision under the streaming rule is available the moment its last frame is
+    scored, with no buffer of earlier scores — ``mean`` is a running sum, ``max`` a running
+    maximum, and ``top5`` a five-element heap. ``max`` and ``top5`` are bit-identical to the
+    whole-array definitions; ``mean`` can differ from ``np.mean`` in the last floating-point
+    bit, because NumPy sums pairwise and a stream cannot.
+    """
+
+    __slots__ = ("count", "maximum", "top", "total")
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.total = 0.0
+        self.maximum = -np.inf
+        self.top: list[float] = []
+
+    def add(self, score: float) -> None:
+        self.count += 1
+        self.total += score
+        self.maximum = max(self.maximum, score)
+        if len(self.top) < _TOP_K:
+            heapq.heappush(self.top, score)
+        elif score > self.top[0]:
+            heapq.heapreplace(self.top, score)
+
+    def value(self, pooling: str) -> float:
+        if not self.count:
+            raise ValueError("no score has been pooled")
+        if pooling == "max":
+            return float(self.maximum)
+        if pooling == "mean":
+            return float(self.total / self.count)
+        if pooling == "top5":
+            return float(np.asarray(sorted(self.top)).mean())
+        raise ValueError(f"pooling must be one of {sorted(POOLERS)}, got {pooling!r}")
 
 
 @dataclass(frozen=True)
@@ -85,16 +142,26 @@ class FramePrediction:
     ``score`` is the image-level anomaly score: higher means more anomalous, and the scale
     is free — every headline metric is rank-based. ``anomaly_map`` is the per-pixel score
     at native resolution (it is resized if not); omit it to evaluate image level only.
+
+    ``object_mask`` and ``object_present`` are the pipeline's own segmentation of the frame
+    and its decision whether the part is in view. **Required in Phase 2**, ignored in
+    Phase 1. The mask is resized (nearest) to native resolution if it is not already.
     """
 
     score: float
     anomaly_map: np.ndarray | None = None
+    object_mask: np.ndarray | None = None
+    object_present: bool | None = None
 
 
 class Predictor(Protocol):
     """Anything callable on a :class:`~conveyorad.index.Frame`.
 
-    Returning a bare float is allowed and means "image level only".
+    Returning a bare float is allowed in Phase 1 and means "image level only".
+
+    A predictor that holds frames it has not been asked about yet must say so with a
+    ``sees_future = True`` attribute; Phase 2 refuses it. :class:`conveyorad.methods.base.
+    SequentialBatchPredictor` does, because it prefetches.
     """
 
     def __call__(self, frame: Frame) -> FramePrediction | float: ...
@@ -107,8 +174,9 @@ class FrameObservation:
     Handed to the optional ``recorder`` of :func:`evaluate`. The metrics reduce a run to a
     handful of AUROCs and drop this; a failure analysis needs exactly this, and re-deriving
     it costs a second full inference pass. ``truth`` and ``object_mask`` are the arrays the
-    harness had already decoded — ``truth`` is ``None`` when the method returned no map,
-    since nothing then required reading the ground truth.
+    harness had already decoded — ``object_mask`` is the **reference** mask in both phases;
+    the pipeline's own is on ``prediction``. ``truth`` is ``None`` when the method returned no
+    map, since nothing then required reading the ground truth.
     """
 
     frame: Frame
@@ -120,6 +188,9 @@ class FrameObservation:
     truth: np.ndarray | None = None
     defect_classes: tuple[str, ...] = ()
     unseen_defect: bool = False
+    #: IoU of the predicted object mask against the reference; Phase 2 only, and ``None``
+    #: when both are empty.
+    object_iou: float | None = None
 
 
 class Recorder(Protocol):
@@ -163,6 +234,39 @@ class UnitMetrics:
         }
 
 
+def cost_markdown(cost: dict) -> list[str]:
+    """The whole-pipeline cost of README §7 as a Markdown table, or nothing."""
+    devices = {k: v for k, v in (cost or {}).items() if isinstance(v, dict)}
+    if not devices:
+        return []
+
+    def mb(value) -> str:
+        return "–" if value is None else f"{value / 2**20:.0f}"
+
+    budget = cost.get("realtime_seconds_per_frame")
+    lines = [
+        "**Pipeline cost** (batch 1, JPEG decode to score + map"
+        + (f"; real-time budget {budget * 1000:.1f} ms/frame" if budget else "")
+        + ")",
+        "",
+        (
+            "| device | latency mean | p95 | throughput | peak GPU MB | peak RSS MB | params |"
+            " meets budget |"
+        ),
+        "|---|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for device, c in devices.items():
+        params = c.get("parameters")
+        lines.append(
+            f"| {c.get('device_name', device)} | {c['latency_mean_s'] * 1000:.1f} ms |"
+            f" {c['latency_p95_s'] * 1000:.1f} ms | {c['throughput_fps']:.1f} fps |"
+            f" {mb(c.get('peak_gpu_bytes'))} | {mb(c.get('peak_rss_bytes'))} |"
+            f" {'–' if params is None else f'{params / 1e6:.1f} M'} |"
+            f" {'yes' if c.get('meets_realtime') else 'no'} |"
+        )
+    return lines
+
+
 @dataclass
 class EvalResult:
     split: str
@@ -181,15 +285,24 @@ class EvalResult:
     skipped: dict[str, list[str]] = field(default_factory=dict)
     pooling: str = DEFAULT_POOLING
     exclude_unseen_defects: bool = False
+    #: Phase 2 only: object segmentation against the reference mask, and object-present
+    #: decisions. ``segmentation["all"]``, then the same per condition and per camera.
+    segmentation: dict[str, SegmentationMetrics] = field(default_factory=dict)
+    segmentation_by_condition: dict[str, SegmentationMetrics] = field(default_factory=dict)
+    segmentation_by_camera: dict[str, SegmentationMetrics] = field(default_factory=dict)
     #: Wall-clock seconds :meth:`~conveyorad.methods.base.Method.fit` took to produce the
     #: checkpoint(s) behind this result. A single float for one model (``joint``, or one
     #: camera of ``per-camera``); a ``{camera: seconds}`` dict for ``fused``, which trains
     #: three. ``None`` if not measured (e.g. training-free methods, or an older run).
     train_seconds: float | dict[str, float] | None = None
-    #: Mean seconds of inference per frame, keyed by the device it was measured on (e.g.
-    #: ``{"cuda": ..., "cpu": ...}``) — set by ``run_benchmark.py`` after evaluation, not by
-    #: the harness itself, since it requires reloading the checkpoint per device.
+    #: Legacy: mean seconds of ``Method.predict`` per frame by device, from runs written
+    #: before :attr:`cost` existed. It excluded JPEG decode (the preprocessing cache served
+    #: the input), so it is not comparable with ``cost``'s latency. No longer written.
     inference_seconds_per_frame: dict[str, float] = field(default_factory=dict)
+    #: Whole-pipeline cost per device, from :func:`conveyorad.cost.measure_cost`, plus the
+    #: real-time budget it is judged against. Set by ``run_benchmark.py`` after evaluation,
+    #: not by the harness, since it needs a fresh process per device.
+    cost: dict = field(default_factory=dict)
 
     # -- convenience ------------------------------------------------------------
 
@@ -208,7 +321,7 @@ class EvalResult:
         def units(d: dict[str, UnitMetrics]) -> dict:
             return {k: v.as_dict() for k, v in d.items()}
 
-        return {
+        doc = {
             "split": self.split,
             "partition": self.partition,
             "phase": self.phase,
@@ -217,6 +330,7 @@ class EvalResult:
             "exclude_unseen_defects": self.exclude_unseen_defects,
             "train_seconds": self.train_seconds,
             "inference_seconds_per_frame": self.inference_seconds_per_frame,
+            "cost": self.cost,
             "headline": self.headline,
             "frame": units(self.frame),
             "frame_by_condition": units(self.frame_by_condition),
@@ -228,6 +342,15 @@ class EvalResult:
             "passage": {p: units(g) for p, g in self.passage.items()},
             "skipped": self.skipped,
         }
+        if self.segmentation:
+            doc["segmentation"] = {k: v.as_dict() for k, v in self.segmentation.items()}
+            doc["segmentation_by_condition"] = {
+                k: v.as_dict() for k, v in self.segmentation_by_condition.items()
+            }
+            doc["segmentation_by_camera"] = {
+                k: v.as_dict() for k, v in self.segmentation_by_camera.items()
+            }
+        return doc
 
     def to_json(self, indent: int = 2) -> str:
         return json.dumps(self.as_dict(), indent=indent)
@@ -261,6 +384,9 @@ class EvalResult:
                 or "–"
             )
             lines += [f"Training time: {train_str}. Inference: {infer_str}.", ""]
+        cost = cost_markdown(self.cost)
+        if cost:
+            lines += [*cost, ""]
         lines += [
             "| Unit | n normal | n anomalous | AUROC | AP |",
             "|---|---:|---:|---:|---:|",
@@ -324,6 +450,29 @@ class EvalResult:
             for cls, m in self.frame_by_defect_class.items():
                 lines.append(f"| {cls} | {m.n_anomalous} | {fmt(m.auroc)} | {fmt(m.ap)} |")
 
+        if self.segmentation:
+            lines += [
+                "",
+                (
+                    "**Object segmentation** (predicted vs reference mask; object present ="
+                    " positive, reported not ranked)"
+                ),
+                "",
+                "| Group | frames | IoU | mean IoU | present TP | FP | FN | TN |",
+                "|---|---:|---:|---:|---:|---:|---:|---:|",
+            ]
+            groups = [
+                ("all", self.segmentation["all"]),
+                *self.segmentation_by_condition.items(),
+                *self.segmentation_by_camera.items(),
+            ]
+            for name, s in groups:
+                c = s.present
+                lines.append(
+                    f"| {name} | {s.n_frames} | {fmt(s.iou)} | {fmt(s.mean_iou)} |"
+                    f" {c['tp']} | {c['fp']} | {c['fn']} | {c['tn']} |"
+                )
+
         skipped = {u: c for u, c in self.skipped.items() if c}
         if skipped:
             lines += ["", "**Skipped** (only one class present at that unit):", ""]
@@ -386,17 +535,6 @@ def _load_mask(path, expected_shape: tuple[int, int] | None = None) -> np.ndarra
     return arr
 
 
-def _frame_shape(frame: Frame, object_mask: np.ndarray | None) -> tuple[int, int]:
-    """(height, width) of a frame, without decoding it when it can be avoided."""
-    if object_mask is not None:
-        return object_mask.shape
-    from PIL import Image
-
-    with Image.open(frame.image) as image:  # header only, no pixel decode
-        width, height = image.size
-    return height, width
-
-
 def pixel_region(object_mask: np.ndarray | None, truth: np.ndarray) -> np.ndarray | None:
     """The pixels a pixel metric is computed over: the object mask **or** the defect.
 
@@ -430,6 +568,65 @@ def _resize_map(anomaly_map: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
     return np.asarray(resized, dtype=np.float32)
 
 
+def blind(frame: Frame) -> Frame:
+    """The frame a Phase 2 pipeline is handed: no object mask, and no overlay drawing it.
+
+    This closes the API, not the filesystem — the mask is still on disk next to the image,
+    and a predictor that goes looking for it can find it. The protocol forbids that; this
+    makes it impossible to do by accident. The anomaly mask stays, because the ground-truth
+    baselines that check the harness read it in both phases.
+    """
+    return replace(frame, object_mask=None, overlay=None)
+
+
+def stream(
+    split: Split,
+    partition: Partition,
+    cameras: Iterable[str] | None = None,
+) -> Iterator[tuple[Passage, str, CameraView, Frame]]:
+    """``(passage, camera, view, frame)`` in the order a line receives them.
+
+    Passage by passage; within a passage, by PTP frame index, the three cameras interleaved
+    (ties broken by camera id). This is the one order :func:`evaluate` feeds a predictor,
+    in both phases, so frame *t* is scored before any frame after *t* on any camera.
+    """
+    wanted = set(cameras) if cameras is not None else set(CAMERAS)
+    for passage in split.partitions[partition]:
+        yield from _passage_stream(passage, wanted)
+
+
+def _passage_stream(
+    passage: Passage, cameras: set[str]
+) -> Iterator[tuple[Passage, str, CameraView, Frame]]:
+    items = [
+        (frame.frame_index, camera_id, view, frame)
+        for camera_id, view in sorted(passage.views.items())
+        if camera_id in cameras
+        for frame in view.frames
+    ]
+    items.sort(key=lambda item: (item[0], item[1]))
+    for _, camera_id, view, frame in items:
+        yield passage, camera_id, view, frame
+
+
+def stream_frames(
+    split: Split,
+    partition: Partition,
+    cameras: Iterable[str] | None = None,
+    *,
+    require_object: bool = False,
+) -> list[Frame]:
+    """The frames of :func:`stream`, e.g. to prime a prefetching predictor in Phase 1.
+
+    ``require_object`` drops the frames Phase 1 skips; it decodes every object mask.
+    """
+    return [
+        frame
+        for _, _, _, frame in stream(split, partition, cameras)
+        if not require_object or frame.has_object()
+    ]
+
+
 def evaluate(
     split: Split,
     predictor: Predictor,
@@ -443,12 +640,16 @@ def evaluate(
     recorder: Recorder | None = None,
     progress: bool = True,
 ) -> EvalResult:
-    """Score every frame of ``partition`` and reduce to the benchmark's three units.
+    """Score every frame of ``partition`` and reduce to the benchmark's units.
 
-    ``phase=1`` restricts pixel metrics to the object mask ``{frame}_bg.png`` and drops
-    frames where the object is out of view; ``phase=2`` scores the full frame and keeps
-    them. ``cameras`` restricts evaluation to a subset — pass one camera when following
-    the default per-camera protocol, then combine the three results.
+    ``phase=1`` hands the predictor the frame as indexed, object mask included, and drops
+    frames where the object is out of view. ``phase=2`` hands it :func:`blind` frames, keeps
+    every frame, requires :attr:`FramePrediction.object_mask` and
+    :attr:`FramePrediction.object_present` back, and refuses a predictor declaring
+    ``sees_future``. In both, pixel metrics are computed over :func:`pixel_region` of the
+    **reference** object mask, and frames arrive in :func:`stream` order. ``cameras``
+    restricts evaluation to a subset — pass one camera when following the default
+    per-camera protocol, then combine the three results.
 
     ``exclude_unseen_defects`` drops, from the **frame and pixel** metrics, the frames of
     defective passages whose defect isn't visible in that frame — a sensitivity check
@@ -465,6 +666,12 @@ def evaluate(
         raise ValueError(f"pooling must be one of {sorted(POOLERS)}, got {pooling!r}")
     if phase not in (1, 2):
         raise ValueError(f"phase must be 1 or 2, got {phase!r}")
+    if phase == 2 and getattr(predictor, "sees_future", False):
+        raise ValueError(
+            f"{type(predictor).__name__} prefetches frames it has not been asked for, which "
+            "Phase 2's streaming rule forbids (README §7). Score one frame at a time — "
+            "conveyorad.methods.pipeline.Pipeline does."
+        )
     wanted_cameras = set(cameras) if cameras is not None else set(CAMERAS)
 
     frames_all = _Group()
@@ -477,52 +684,77 @@ def evaluate(
     pixel_all = PixelAccumulator()
     pixel_by_condition: dict[str, PixelAccumulator] = defaultdict(PixelAccumulator)
 
-    view_groups: dict[str, _Group] = {p: _Group() for p in POOLERS}
-    view_by_condition: dict[str, dict[str, _Group]] = {p: defaultdict(_Group) for p in POOLERS}
-    passage_scores: dict[str, list[float]] = defaultdict(list)
+    segmentation_all = SegmentationMetrics()
+    segmentation_by_condition: dict[str, SegmentationMetrics] = defaultdict(SegmentationMetrics)
+    segmentation_by_camera: dict[str, SegmentationMetrics] = defaultdict(SegmentationMetrics)
+
+    # Labels at the view unit are a property of the whole view, fixed before any frame is
+    # scored; only the pooled *scores* are streamed.
+    view_labels = {
+        (passage.key, camera_id): label
+        for passage, camera_id, _view, label in split.views(partition)
+        if camera_id in wanted_cameras
+    }
+    view_pools: dict[tuple[str, str], RunningPool] = {}
+    passage_pools: dict[str, RunningPool] = {}
     passage_meta: dict[str, tuple[int, str]] = {}
+    annotations: dict[str, dict] = {}
 
     n_frames = 0
     has_maps = False
+    want_classes = per_defect_class or recorder is not None
 
-    view_items = list(split.views(partition))
+    passages = split.partitions[partition]
     if progress:
         try:
             from tqdm import tqdm
 
-            view_items = tqdm(view_items, desc=f"{split.name}/{partition} phase {phase}")
+            passages = tqdm(passages, desc=f"{split.name}/{partition} phase {phase}")
         except ImportError:  # pragma: no cover - tqdm is a hard dep, but keep it optional
             pass
 
-    for passage, camera_id, view, view_label in view_items:
-        if camera_id not in wanted_cameras:
-            continue
-        condition = passage.passage_type
-        want_classes = per_defect_class or recorder is not None
-        annotations = view.load_annotations() if want_classes else None
-
-        view_frame_scores: list[float] = []
-        for frame in view.frames:
-            object_mask = None
-            if phase == 1:
-                object_mask = _load_mask(frame.object_mask)
-                if not object_mask.any():
-                    continue  # part not in this camera's field of view yet, or already gone
+    for passage_item in passages:
+        for passage, camera_id, view, frame in _passage_stream(passage_item, wanted_cameras):
+            condition = passage.passage_type
+            object_mask = _load_mask(frame.object_mask)
+            if phase == 1 and not object_mask.any():
+                continue  # part not in this camera's field of view yet, or already gone
 
             label = frame_label(frame)
-            prediction = _as_prediction(predictor(frame))
+            prediction = _as_prediction(predictor(frame if phase == 1 else blind(frame)))
             score = float(prediction.score)
             n_frames += 1
 
-            view_frame_scores.append(score)
-            passage_scores[passage.key].append(score)
+            view_key = (passage.key, camera_id)
+            view_pools.setdefault(view_key, RunningPool()).add(score)
+            passage_pools.setdefault(passage.key, RunningPool()).add(score)
+            passage_meta[passage.key] = (int(passage.label == "NOK"), condition)
+
+            object_iou = None
+            if phase == 2:
+                if prediction.object_mask is None or prediction.object_present is None:
+                    raise ValueError(
+                        "a Phase 2 predictor must return object_mask and object_present with "
+                        f"every prediction (README §7); got neither for {frame.image}"
+                    )
+                compared = compare_masks(
+                    prediction.object_mask, object_mask, bool(prediction.object_present)
+                )
+                object_iou = compared.iou
+                for metrics in (
+                    segmentation_all,
+                    segmentation_by_condition[condition],
+                    segmentation_by_camera[camera_id],
+                ):
+                    metrics.add(compared)
 
             unseen_defect = exclude_unseen_defects and passage.label == "NOK" and label == 0
-            classes = (
-                frame_defect_classes(frame, annotations)
-                if annotations is not None and label
-                else set()
-            )
+            classes: set[str] = set()
+            if want_classes and label:
+                key = str(view.annotations_path)
+                if key not in annotations:
+                    annotations[key] = view.load_annotations()
+                classes = frame_defect_classes(frame, annotations[key])
 
             truth = None
             if prediction.anomaly_map is not None and not unseen_defect:
@@ -530,7 +762,7 @@ def evaluate(
                 if frame.anomaly_mask is not None:
                     truth = _load_mask(frame.anomaly_mask)
                 else:  # a normal frame ships no anomaly mask at all
-                    truth = np.zeros(_frame_shape(frame, object_mask), dtype=bool)
+                    truth = np.zeros(object_mask.shape, dtype=bool)
                 amap = _resize_map(prediction.anomaly_map, truth.shape)
                 region = pixel_region(object_mask, truth)
                 pixel_all.add(amap, truth, region)
@@ -548,6 +780,7 @@ def evaluate(
                         truth=truth,
                         defect_classes=tuple(sorted(classes)),
                         unseen_defect=unseen_defect,
+                        object_iou=object_iou,
                     )
                 )
 
@@ -565,28 +798,32 @@ def evaluate(
                 else:
                     negatives.append((score, passage.key))
 
-        if not view_frame_scores:
-            continue
-        arr = np.asarray(view_frame_scores, dtype=float)
-        for name, pool in POOLERS.items():
-            pooled = pool(arr)
-            view_groups[name].add(pooled, view_label, passage.key)
-            view_by_condition[name][condition].add(pooled, view_label, passage.key)
-        passage_meta[passage.key] = (int(passage.label == "NOK"), condition)
-
     if n_frames == 0:
         raise ValueError(
             f"no frames evaluated for {split.name}/{partition} "
             f"with cameras={sorted(wanted_cameras)}"
         )
 
+    # Read the running pools out in the split's view order, so every group lists its units
+    # in the same order whatever order the frames arrived in.
+    view_groups: dict[str, _Group] = {p: _Group() for p in POOLERS}
+    view_by_condition: dict[str, dict[str, _Group]] = {p: defaultdict(_Group) for p in POOLERS}
+    for (passage_key, camera_id), view_label in view_labels.items():
+        pool = view_pools.get((passage_key, camera_id))
+        if pool is None:
+            continue
+        condition = passage_meta[passage_key][1]
+        for name in POOLERS:
+            pooled = pool.value(name)
+            view_groups[name].add(pooled, view_label, passage_key)
+            view_by_condition[name][condition].add(pooled, view_label, passage_key)
+
     passage_groups: dict[str, _Group] = {p: _Group() for p in POOLERS}
     passage_by_condition: dict[str, dict[str, _Group]] = {p: defaultdict(_Group) for p in POOLERS}
-    for key, scores in passage_scores.items():
+    for key, pool in passage_pools.items():
         label, condition = passage_meta[key]
-        arr = np.asarray(scores, dtype=float)
-        for name, pool in POOLERS.items():
-            pooled = pool(arr)
+        for name in POOLERS:
+            pooled = pool.value(name)
             passage_groups[name].add(pooled, label, key)
             passage_by_condition[name][condition].add(pooled, label, key)
 
@@ -633,6 +870,11 @@ def evaluate(
         result.pixel_by_condition = {
             cond: acc.compute() for cond, acc in sorted(pixel_by_condition.items())
         }
+
+    if phase == 2:
+        result.segmentation = {"all": segmentation_all}
+        result.segmentation_by_condition = dict(sorted(segmentation_by_condition.items()))
+        result.segmentation_by_camera = dict(sorted(segmentation_by_camera.items()))
 
     result.skipped = {
         "frame": sorted(c for c, m in result.frame_by_condition.items() if not m.evaluable),

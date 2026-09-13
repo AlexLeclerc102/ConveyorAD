@@ -117,7 +117,9 @@ class Frame:
 
     stem: str
     image: Path
-    object_mask: Path
+    #: ``None`` only on a frame handed to a Phase 2 pipeline, which may not see the mask —
+    #: see :func:`conveyorad.evaluate.blind`. Every indexed frame has one.
+    object_mask: Path | None
     anomaly_mask: Path | None
     typed_anomaly_mask: Path | None
     overlay: Path | None
@@ -137,7 +139,7 @@ class Frame:
         import numpy as np
         from PIL import Image
 
-        if not self.object_mask.exists():
+        if self.object_mask is None or not self.object_mask.exists():
             return False
         return bool(np.asarray(Image.open(self.object_mask)).any())
 
