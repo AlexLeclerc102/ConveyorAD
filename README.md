@@ -559,6 +559,15 @@ The real-time budget on this rig is **3 cameras × 15 fps = 45 frames/s**, i.e. 
 **22 ms per frame** on one device. Results state whether a pipeline meets it; an accurate
 pipeline that does not is a different claim from one that does.
 
+Implemented in `conveyorad.cost` and stored under `cost` in every `result.json`, one entry
+per device. The timed call is the whole `Pipeline` on a JPEG on disk with the preprocessing
+cache off; each device is measured in a fresh `spawn` process, so peak RSS is the pipeline's
+and not the evaluation's. `meets_realtime` is judged on the **mean** latency (a device that
+averages inside the budget keeps up with the line); p95 is reported beside it for jitter.
+40 frames are timed per device after 3 warm-up frames, taken from the start of the test
+stream in harness order. `scripts/results_table.py` and the results explorer's leaderboard
+show the columns.
+
 ### The constraint that shapes the splits
 
 Passages must be grouped by *physical object* — parts 7 and 8 are the same connector
@@ -828,6 +837,8 @@ uv run python scripts/evaluate.py --split supervised_all --baseline chance --pha
 | pixel | AUROC, AP, PRO | condition |
 | view | AUROC, AP | condition, pooling |
 | passage | AUROC, AP | condition, pooling |
+| object segmentation (Phase 2) | IoU, mean IoU, object-present TP/FP/FN/TN | condition, camera |
+| cost (set by the runner) | latency mean/p95, throughput, peak GPU/RSS, parameters, device, 22 ms flag | device |
 
 **Per-condition breakdowns are not optional.** Robustness to the nuisance conditions is
 the reason this dataset exists, and 61 % of the test frames are `nominal`, so a single
@@ -874,14 +885,50 @@ writer.close(headline=result.headline)
   computed over object pixels plus any defect pixel the mask misses (§6.3), and the 14
   frames whose object mask is empty are dropped, since there is nothing to inspect. The
   test set is 2 408 frames.
-* **`phase=2`** currently scores the whole frame, belt and distractors included, and keeps
-  those frames — an empty belt is a legitimate normal image. The test set is 2 422 frames.
+* **`phase=2`** implements the §7 protocol. The predictor is handed the frame with
+  `object_mask` (and the overlay drawing it) set to `None` — `conveyorad.evaluate.blind` —
+  and must return `object_mask` and `object_present` in every `FramePrediction`, or the
+  harness raises. The 14 frames without an object are kept: the test set is 2 422 frames.
+  Pixel metrics use the **reference** object mask ∪ anomaly mask as their region, exactly as
+  in Phase 1, so Phase 1 and Phase 2 pixel numbers are comparable.
 
-> **The harness still implements the old Phase 2**, which §7 replaces. Until it is updated,
-> `phase=2` pixel numbers count belt pixels as negatives and are **not comparable** with
-> Phase 1. Under the §7 protocol the pipeline predicts the mask, the pixel-metric region is
-> the ground-truth object mask in both phases, and the numbers become comparable.
-> Always report which phase a number comes from.
+`result.json` of a Phase 2 run additionally carries `segmentation`,
+`segmentation_by_condition` and `segmentation_by_camera`: pooled IoU (Σ intersection /
+Σ union, so a large object weighs more than a sliver entering the view), per-frame mean IoU,
+and object-present confusion counts with "object present" as the positive class — reported,
+not ranked, since only 14 test frames have no object. The harness is checked the way Phase 1
+is: with the reference masks as its segmenter (`conveyorad.segmentation.OracleSegmenter`),
+a Phase 2 run reproduces the Phase 1 `result.json` exactly, for the baselines and for a real
+PatchCore pipeline alike (`tests/test_phase2.py`, `tests/test_pipeline.py`).
+
+The image-level numbers of the two phases still differ by those 14 frames, and a real
+segmenter's errors move them. Always report which phase a number comes from.
+
+```python
+from conveyorad.baselines import Oracle, WithSegmenter
+from conveyorad.segmentation import OracleSegmenter
+
+result = evaluate(split, WithSegmenter(Oracle(), OracleSegmenter()), phase=2)
+result.segmentation["all"].iou          # 1.0
+```
+
+### Streaming, by construction
+
+Both phases feed frames **one at a time, in the order the line receives them**: passage by
+passage, and within a passage by PTP frame index with the three cameras interleaved
+(`conveyorad.evaluate.stream`). When frame *t* is scored, no later frame on any camera has
+been handed over. View and passage scores are **running statistics** (`RunningPool`: a
+running sum, a running maximum, a five-element heap), so a passage decision exists the
+moment its last frame is scored. `max` and `top5` are bit-identical to the whole-array
+`POOLERS`; `mean` can differ from `np.mean` in the last bit.
+
+What the harness cannot see is a predictor that holds frames it was not asked about. A
+predictor that does must declare `sees_future = True`, and Phase 2 refuses it.
+`SequentialBatchPredictor` — the reference methods' prefetching wrapper — declares it, so
+Phase 1 runs keep their batching (their per-frame scores are independent of the batch) and
+Phase 2 runs go through `conveyorad.methods.pipeline.Pipeline`, one frame at a time. Clearing
+`object_mask` closes the API, not the disk: a predictor that goes looking for `_bg.png` next
+to the image can find it, and the protocol forbids it.
 
 ### Pooling frames into views and passages
 
@@ -1020,6 +1067,12 @@ on all three. Checkpoints and per-run `result.json` / `result.md` land under
 `outputs/runs/{method}/{split}/{protocol}/`. Any method config field can be overridden with
 `--set key=value`.
 
+Every run also measures the whole-pipeline cost of §7 on each available device after
+evaluation (`--cost-devices cuda` restricts it, `--no-time-inference` skips it). Runs written
+before that carry only `inference_seconds_per_frame`, which timed `predict` with the cache
+serving decoded inputs; `scripts/backfill_cost.py` adds the cost to them from their
+checkpoints without touching any metric.
+
 SuperSimpleNet is the only one of the four that can *use* the `supervised_*` splits — its
 segmentation head trains on a mask, so real defect masks simply join the synthetic ones. It
 is opt-in rather than automatic, since the same split can also be run one-class:
@@ -1065,11 +1118,44 @@ can own the maximum. SuperSimpleNet's classification head is a learned function 
 crop, so nothing there can be masked — in Phase 1 the mask narrows its pixel metrics but not
 its image score, unless `--set score_source=seg` is used.
 
-**Phase 2 has no results yet.** Under the §7 protocol the crop is centred on the
-*predicted* mask instead of the given one, with the same per-camera window, so a Phase 1
-anomaly checkpoint sees the same input distribution up to segmentation error and can be
-reused — only the segmenter needs training. The harness does not implement that protocol
-yet, so `run_benchmark.py --phase 2` still refuses rather than producing a misleading number.
+**Phase 2 reuses the Phase 1 checkpoints.** Under the §7 protocol the crop is centred on the
+*predicted* mask instead of the given one, with the same per-camera window — the side
+calibrated from the training frames' reference masks and stored in the checkpoint — so a
+Phase 1 anomaly checkpoint sees the same input distribution up to segmentation error, and
+only the segmenter needs training. `Method.predict(..., object_masks=)` takes the predicted
+masks; the preprocessing cache is bypassed for them, since a cached crop was cut around the
+reference mask. `conveyorad.methods.pipeline.Pipeline` puts a segmenter in front.
+
+**When no object is predicted**, the anomaly model still runs — the harness needs a score
+for every frame — and the pipeline reports `object_present=False`. The window is centred on
+the last mask that camera view predicted *with* the object present, and the map suppressed
+outside it: a belt carries the part in a straight line, and a dropout mid-passage is far
+likelier than the part vanishing. With no such mask yet, the window falls back to the image
+centre and the map is left unmasked. Scoring a miss as "normal" was rejected: it would turn
+every segmentation failure on a defective part into a silent pass that no metric could tell
+from a detection.
+
+**The segmentation baseline** is `conveyorad.methods.segmenter.ObjectSegmenter`: LR-ASPP on
+MobileNetV3-Large, 3.2 M parameters, one model for all three cameras, whole frame at
+640 × 480 with DCT-scaled JPEG decode, strong brightness augmentation (a nominal-only
+training set is tested under `closed_shutter`), and object-present as a threshold on the
+predicted foreground fraction. It trains on `Split.segmentation_frames()` — the train
+partition with its reference masks, OK only on the one-class splits, OK + NOK on the
+supervised ones, `include_defective=False` for the ablation — and keeps the checkpoint with
+the best validation IoU.
+
+```bash
+uv run python scripts/train_segmenter.py --split one_class_nominal
+uv run python scripts/run_benchmark.py --method dinomaly --phase 2 \
+    --segmenter outputs/segmenters/one_class_nominal/ok/segmenter.pt
+uv run python scripts/run_benchmark.py --method dinomaly --phase 2 --segmenter oracle \
+    --out outputs/runs_phase2_oracle      # the reference masks: attributes the gap
+uv run python scripts/results_table.py --phase 2 --split one_class_nominal
+```
+
+Phase 2 results go under `outputs/runs_phase2` so they never overwrite Phase 1's; anomaly
+checkpoints are read from `--checkpoints` (default `outputs/runs`). **No Phase 2 numbers
+exist yet.**
 
 ### First results — `one_class_nominal`, Phase 1
 
