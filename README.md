@@ -342,8 +342,9 @@ not get "fixed" by mistake:
   entered, or has already left, the field of view; the segmentation correctly tracks the
   target and ignores the distractor objects that are present. Phase 1 must skip these
   frames (there is no region to inspect): pass `require_object=True` to `Split.frames`.
-  Phase 2 may keep them — an empty belt is a legitimate normal frame, and a distractor
-  with no target present is a useful hard negative.
+  Phase 2 keeps them — an empty belt is a legitimate normal frame, a distractor with no
+  target present is a useful hard negative, and the pipeline must report that no object is
+  there (§7).
 
 ### 6.1 How the mislabelled tracks were identified
 
@@ -428,11 +429,73 @@ Splits live in `splits/*.json` and are loaded with `conveyorad.splits.load_split
 
 ### Two phases
 
-* **Phase 1 — masked.** The object mask `{frame}_bg.png` is given at inference time. The
-  model only has to decide whether the segmented part is defective and where. Isolates
+* **Phase 1 — given mask.** The object mask `{frame}_bg.png` is given at inference time.
+  The model only has to decide whether the segmented part is defective and where. Isolates
   anomaly detection from segmentation.
-* **Phase 2 — end to end.** No mask is provided. The model sees the full frame, belt,
-  background and (in `with_background_objects`) distractors.
+* **Phase 2 — predicted mask.** No mask is given at inference time. The pipeline has to
+  find the part itself — typically a segmentation stage in front of the anomaly model — and
+  its errors propagate into the anomaly decision. The Phase 1 → Phase 2 gap, on the same
+  test set, is the cost of not being handed the segmentation.
+
+**Why Phase 2 is not "full frame, no object information".** The connector covers 2.5–10 %
+of the frame (§9), so a model fed the whole resized frame sees a median defect on ~1.5 px
+and loses for reasons unrelated to anomaly detection. No inspection line is built that way:
+the part is located first. Phase 2 measures that realistic pipeline instead, and it is where
+`with_background_objects` (pick the target, not the distractor) and the low-light
+conditions (noisier mask edges) stress the segmentation as well as the anomaly model.
+
+**Phase 2 rules.**
+
+| | Phase 1 | Phase 2 |
+|---|---|---|
+| object mask at inference | given | predicted by the pipeline |
+| segmenter training data | — | any frame of the split's **train** partition, with its object mask: OK only on the one-class splits, OK + NOK on the supervised ones |
+| pretrained / foundation models | allowed | allowed (SAM 2, Grounding DINO, …) — but every prompt must come from the pipeline, never from ground truth or a human |
+| temporal access | streaming | **streaming**: frame *t* may use frames ≤ *t* of its passage, never later ones |
+| "no object here" | — | required: the pipeline outputs an object-present decision for every frame, alongside its anomaly score |
+| pixel-metric region | ground-truth object mask | ground-truth object mask, so Phase 1 and Phase 2 pixel numbers are comparable |
+| always reported | anomaly metrics + cost | anomaly metrics + segmentation IoU per condition and camera + object-present decisions + cost |
+
+Notes on the rules:
+
+* **Streaming, because latency is the deployment constraint.** A pipeline that waits for
+  the end of a passage before inferring wastes the whole passage duration. Per-frame work
+  must happen as frames arrive; the passage decision is then a running pool (`mean` is one
+  addition per frame) and is available as soon as the last frame is scored.
+* **Pretrained models are not forbidden, they are costed.** SAM 2 needs a prompt (points, a
+  box or a mask), so a SAM 2 pipeline is really a detector plus SAM 2 — legitimate as long
+  as that detector is part of the pipeline. Be aware the shipped object masks were made
+  with SAM 2, so such a pipeline starts close to the reference. What keeps it honest is the
+  cost report below, not a ban.
+* **Training the segmenter on defective passages** is allowed on the supervised splits
+  because they already carry defect labels; it also teaches the segmenter that a part with
+  a missing screw or a broken slot is still the whole part, rather than cutting the defect
+  out of the mask. The consequence: on Phase 2 the one-class → supervised gap mixes anomaly
+  supervision with a segmenter that has seen defects. Train the segmenter on the OK frames
+  of a supervised split to separate the two, as an ablation.
+* **"No object" is required but barely testable.** Each camera directory stores only the
+  frames where the part is in view; the only empty frames are the 14 of §6, 13 of them from
+  one passage. Report the decisions; do not rank on them.
+* **The Phase 1 "ground truth" is itself semi-automatic** (SAM 2 + manual correction, §3),
+  so Phase 1 means *given the reference mask*, not *given a perfect mask*.
+
+### Cost of the pipeline
+
+Every result, in both phases, reports what the **whole pipeline** costs at inference —
+segmenter, anomaly model, pre- and post-processing:
+
+| field | definition |
+|---|---|
+| peak GPU memory | `torch.cuda.max_memory_allocated` over the inference pass |
+| peak host memory | peak resident set size of the inference process |
+| latency | seconds per frame at batch size 1, JPEG decode to score + map, mean and p95 |
+| throughput | frames per second at the pipeline's own batching |
+| parameters | total, all stages — the only hardware-independent number |
+| hardware | device name; latency is only comparable on the same device |
+
+The real-time budget on this rig is **3 cameras × 15 fps = 45 frames/s**, i.e. about
+**22 ms per frame** on one device. Results state whether a pipeline meets it; an accurate
+pipeline that does not is a different claim from one that does.
 
 ### The constraint that shapes the splits
 
@@ -748,12 +811,14 @@ writer.close(headline=result.headline)
 * **`phase=1`** passes the object mask as the region of interest: pixel metrics are
   computed over object pixels only, and the 14 frames whose object mask is empty are
   dropped, since there is nothing to inspect. The test set is 2 408 frames.
-* **`phase=2`** scores the whole frame, belt and distractors included, and keeps those
-  frames — an empty belt is a legitimate normal image. The test set is 2 422 frames.
+* **`phase=2`** currently scores the whole frame, belt and distractors included, and keeps
+  those frames — an empty belt is a legitimate normal image. The test set is 2 422 frames.
 
-Phase 1 and Phase 2 pixel numbers are **not comparable**: Phase 1's negatives are the hard
-ones (normal pixels *of the object*), Phase 2's are dominated by belt background. Always
-report which phase a number comes from.
+> **The harness still implements the old Phase 2**, which §7 replaces. Until it is updated,
+> `phase=2` pixel numbers count belt pixels as negatives and are **not comparable** with
+> Phase 1. Under the §7 protocol the pipeline predicts the mask, the pixel-metric region is
+> the ground-truth object mask in both phases, and the numbers become comparable.
+> Always report which phase a number comes from.
 
 ### Pooling frames into views and passages
 
@@ -937,9 +1002,11 @@ can own the maximum. SuperSimpleNet's classification head is a learned function 
 crop, so nothing there can be masked — in Phase 1 the mask narrows its pixel metrics but not
 its image score, unless `--set score_source=seg` is used.
 
-**Phase 2 models are not trained yet.** Cropping means the two phases no longer share an
-input distribution, so a Phase 1 checkpoint cannot be reused for Phase 2;
-`run_benchmark.py --phase 2` says so rather than producing a misleading number.
+**Phase 2 has no results yet.** Under the §7 protocol the crop is centred on the
+*predicted* mask instead of the given one, with the same per-camera window, so a Phase 1
+anomaly checkpoint sees the same input distribution up to segmentation error and can be
+reused — only the segmenter needs training. The harness does not implement that protocol
+yet, so `run_benchmark.py --phase 2` still refuses rather than producing a misleading number.
 
 ### First results — `one_class_nominal`, Phase 1
 
