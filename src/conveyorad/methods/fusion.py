@@ -218,14 +218,20 @@ def calibrate_from_normal_frames(
     kind: CalibrationKind = DEFAULT_CALIBRATION,
     batch_size: int = 8,
     segmenter=None,
+    frame_score: str = "method",
 ) -> CameraCalibration:
     """Score each camera's normal validation frames and fit the transform.
 
     With a ``segmenter`` (Phase 2) the frames go through the same segmenter-plus-crop
     pipeline as the test frames, blind, so the operating point is set on the scores the run
     will actually produce rather than on reference-mask crops it will never see.
+
+    ``frame_score`` (:mod:`conveyorad.frame_score`) has to match the test predictor's, or
+    the transform is fitted on one scale and applied to another; a map-based score makes
+    the validation pass compute maps.
     """
     from conveyorad.evaluate import blind
+    from conveyorad.frame_score import rescore
 
     scores: dict[str, list[float]] = {}
     for camera, frames in frames_by_camera.items():
@@ -234,7 +240,9 @@ def calibrate_from_normal_frames(
         if segmenter is not None:
             from conveyorad.methods.pipeline import Pipeline
 
-            pipeline = Pipeline({camera: method}, segmenter=segmenter, with_maps=False)
+            pipeline = Pipeline(
+                {camera: method}, segmenter=segmenter, with_maps=frame_score != "method"
+            )
             frames = [blind(f) for f in frames]
 
             def predict(chunk, with_maps=False, pipeline=pipeline):
@@ -244,7 +252,11 @@ def calibrate_from_normal_frames(
         for start in range(0, len(frames), batch_size):
             chunk = list(frames[start : start + batch_size])
             # A Phase 2 frame with no object is unscored and says nothing about the scale.
-            collected += [p.score for p in predict(chunk, with_maps=False) if p.score is not None]
+            predictions = predict(chunk, with_maps=frame_score != "method")
+            predictions = [
+                rescore(p, f, frame_score) for p, f in zip(predictions, chunk, strict=True)
+            ]
+            collected += [p.score for p in predictions if p.score is not None]
         scores[camera] = collected
     return CameraCalibration.fit(scores, kind=kind)
 

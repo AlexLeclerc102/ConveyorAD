@@ -50,6 +50,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from conveyorad.cost import DEFAULT_TIMED_FRAMES, DEFAULT_WARMUP_FRAMES, budget_fields
 from conveyorad.evaluate import DEFAULT_POOLING, evaluate, stream_frames
+from conveyorad.frame_score import DEFAULT_FRAME_SCORE, FRAME_SCORES
 from conveyorad.index import CAMERAS, default_data_root
 from conveyorad.methods import available_methods, get_method
 from conveyorad.methods.fusion import DEFAULT_CALIBRATION
@@ -197,18 +198,30 @@ def predictor_for(methods: dict, args, split, *, segmenter, cameras: list[str] |
     Phase 1 prefetches batches in the harness's own streaming order, which is allowed there
     and much faster. Phase 2 scores one frame at a time through a :class:`Pipeline`.
     """
+    from conveyorad.frame_score import RescoredPredictor
     from conveyorad.methods.pipeline import ANY_CAMERA, Pipeline
 
+    frame_score = getattr(args, "frame_score", "method")
     with_maps = not args.no_maps
+    if frame_score != "method" and not with_maps:
+        raise SystemExit(f"--frame-score {frame_score} reads the anomaly maps; drop --no-maps")
     if args.phase == 2:
-        return Pipeline(methods, segmenter=segmenter, with_maps=with_maps)
-    if ANY_CAMERA in methods:
+        predictor = Pipeline(methods, segmenter=segmenter, with_maps=with_maps)
+    elif ANY_CAMERA in methods:
         order = stream_frames(split, args.partition, cameras, require_object=True)
-        return methods[ANY_CAMERA].predictor(order, with_maps=with_maps)
-    (camera, method), *rest = methods.items()
-    assert not rest, "a Phase 1 per-camera predictor wraps exactly one model"
-    order = stream_frames(split, args.partition, [camera], require_object=True)
-    return method.predictor(order, with_maps=with_maps)
+        predictor = methods[ANY_CAMERA].predictor(order, with_maps=with_maps)
+    else:
+        (camera, method), *rest = methods.items()
+        assert not rest, "a Phase 1 per-camera predictor wraps exactly one model"
+        order = stream_frames(split, args.partition, [camera], require_object=True)
+        predictor = method.predictor(order, with_maps=with_maps)
+    return predictor if frame_score == "method" else RescoredPredictor(predictor, frame_score)
+
+
+def protocol_dir(name: str, args) -> str:
+    """Result directory of a protocol; a non-default frame score never overwrites it."""
+    frame_score = getattr(args, "frame_score", "method")
+    return name if frame_score == "method" else f"{name}-{frame_score}"
 
 
 def finish(result, args, split, out_dir: Path, *, method_name: str, checkpoints, cameras):
@@ -293,7 +306,7 @@ def run(args) -> int:
                 result,
                 args,
                 split,
-                root / "per-camera" / camera,
+                root / protocol_dir("per-camera", args) / camera,
                 method_name=args.method,
                 checkpoints={camera: checkpoint_root / "per-camera" / camera / "model.pt"},
                 cameras=[camera],
@@ -320,6 +333,7 @@ def run(args) -> int:
             {c: train_frames(split, "val", c) for c in CAMERAS},
             kind=args.calibration,
             segmenter=segmenter,
+            frame_score=args.frame_score,
         )
         for camera in CAMERAS:
             print(
@@ -342,7 +356,7 @@ def run(args) -> int:
             pooling=args.pooling,
         )
         result.train_seconds = {c: methods[c].train_seconds for c in CAMERAS}
-        out_dir = root / "fused"
+        out_dir = root / protocol_dir("fused", args)
         finish(
             result,
             args,
@@ -378,7 +392,7 @@ def run(args) -> int:
             result,
             args,
             split,
-            root / "joint",
+            root / protocol_dir("joint", args),
             method_name=args.method,
             checkpoints={ANY_CAMERA: path},
             cameras=None,
@@ -455,6 +469,14 @@ def main() -> int:
         help="root of the anomaly checkpoints; Phase 2 reuses Phase 1's from here",
     )
     parser.add_argument("--pooling", default=DEFAULT_POOLING)
+    parser.add_argument(
+        "--frame-score",
+        choices=FRAME_SCORES,
+        default=DEFAULT_FRAME_SCORE,
+        help="method: each method's own frame score; object-top1: mean of the top 1%% of "
+        "the map inside the object mask (src/conveyorad/frame_score.py). Results go to "
+        "<protocol>-object-top1/, next to the default ones; checkpoints are shared.",
+    )
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument(
