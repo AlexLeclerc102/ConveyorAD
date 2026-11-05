@@ -14,3 +14,4 @@ outputs/
 manifest*.json
 manifest*.parquet
 .streamlit/
+/paper/

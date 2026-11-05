@@ -4,14 +4,13 @@
     uv run python scripts/topk_coverage.py --split one_class_all_conditions --by passage
     uv run python scripts/topk_coverage.py --sweep --group broken_terminal_slot
 
-`docs/localisation-study.md` §7 records that the four methods reduce a map to a scalar in
-different ways, and that Dinomaly — the method that wins — uses the **mean of the hottest
-1 % of pixels** (`dinomaly.py:318`, ``top_ratio=0.01``). §5 then records that the map's
-single maximum sits on the loose end screws rather than on a `broken_terminal_slot`, in
-every frame of 5 of 12 runs, while the same map still ranks that slot at 0.90 pixel AUROC.
+The four methods reduce a map to a scalar in different ways, and Dinomaly — the method
+that wins — uses the **mean of the hottest 1 % of pixels** (``top_ratio=0.01``).
+``peak_position.py`` shows that the map's single maximum sits on the loose end screws
+rather than on a `broken_terminal_slot`, in every frame of 5 of 12 runs, while the same map
+still ranks that slot at 0.90 pixel AUROC.
 
-Those two leave one question open, and it is open question 1 of that document: a top-1 %
-mean does not care where the *maximum* is, only whether the defect is anywhere in the set
+Those two leave one question open: a top-1 % mean does not care where the *maximum* is, only whether the defect is anywhere in the set
 it averages. If the slot never enters that set, the class's poor frame AUROC (0.701) has a
 complete mechanical explanation — the score is computed from pixels the defect is not in —
 and no amount of better ranking below the cut can help it. If it enters sometimes, the
