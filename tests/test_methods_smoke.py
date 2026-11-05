@@ -172,6 +172,30 @@ def test_phase_1_scores_nothing_outside_the_object(fitted, toy_split):
         assert amap[obj].max() > amap[obj].min()  # the object is still actually scored
 
 
+def test_masking_a_map_does_not_depend_on_its_batch():
+    """A frame's masked map is the same scored alone or beside other frames.
+
+    It once was not: a frame whose object mask had no pixel left at model resolution was
+    left unmasked alone and flattened to its minimum in a batch, which moved one real test
+    frame's Dinomaly score from 0.031 to 0.410 between Phase 1 and Phase 2.
+    """
+    from conveyorad.methods.base import _mask_map
+
+    generator = torch.Generator().manual_seed(0)
+    maps = torch.randn(3, 1, 8, 8, generator=generator)
+    weights = torch.zeros(3, 1, 8, 8)
+    weights[0, :, 2:6, 2:6] = 1  # an object
+    weights[2, :, 1:3, 4:7] = 1  # another; frame 1's mask is empty at this resolution
+
+    batched = _mask_map(maps, weights)
+    for i in range(3):
+        alone = _mask_map(maps[i : i + 1], weights[i : i + 1])
+        assert torch.equal(batched[i : i + 1], alone)
+    assert torch.equal(batched[1], maps[1])  # no object: left untouched
+    outside = weights[0] < 0.5
+    assert batched[0][outside].max() <= batched[0][~outside].min()
+
+
 def test_every_planned_method_is_registered(method_names):
     """Fails loudly while a method is still missing, rather than silently testing three."""
     assert set(method_names) == {"patchcore", "efficientad", "supersimplenet", "dinomaly"}

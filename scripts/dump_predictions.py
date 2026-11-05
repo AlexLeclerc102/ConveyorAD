@@ -3,6 +3,8 @@
     uv run python scripts/dump_predictions.py --method patchcore --protocol fused
     uv run python scripts/dump_predictions.py --method patchcore --protocol per-camera
     uv run python scripts/dump_predictions.py --baseline oracle --noise 0.5
+    uv run python scripts/dump_predictions.py --method dinomaly --protocol per-camera \
+        --phase 2 --segmenter outputs/segmenters/one_class_nominal/ok/segmenter.pt
 
 ``scripts/run_benchmark.py`` fits the models and writes ``result.json``; this reloads those
 same checkpoints, replays the test pass with a
@@ -11,11 +13,17 @@ same checkpoints, replays the test pass with a
 ones already reported — see :mod:`conveyorad.predictions` for what is written and why the
 maps are stored lossily.
 
+**Phase 2** puts the segmenter in front of the same Phase 1 checkpoints, through the same
+:class:`~conveyorad.methods.pipeline.Pipeline` ``run_benchmark.py --phase 2`` scores, and
+writes under ``outputs/runs_phase2`` beside that run's ``result.json``. Each record then
+also carries ``object_present`` and ``object_iou``; a frame the segmenter found empty has
+no score and no map.
+
 ``app/results_explorer.py`` reads these dumps. A run without one still appears in its
 leaderboard; only the frame-level pages need it.
 
 ``--baseline`` dumps ``oracle``/``chance`` instead of a method, which needs no torch and no
-checkpoint — the quickest way to get something in front of the explorer.
+checkpoint — the quickest way to get something in front of the explorer. Phase 1 only.
 """
 
 from __future__ import annotations
@@ -30,9 +38,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from run_benchmark import train_frames  # noqa: E402
+from run_benchmark import DEFAULT_OUT, predictor_for, train_frames  # noqa: E402
 
-from conveyorad.evaluate import DEFAULT_POOLING, evaluate, stream_frames  # noqa: E402
+from conveyorad.evaluate import DEFAULT_POOLING, evaluate  # noqa: E402
 from conveyorad.index import CAMERAS, default_data_root  # noqa: E402
 from conveyorad.methods.fusion import DEFAULT_CALIBRATION  # noqa: E402
 from conveyorad.predictions import PredictionWriter, predictions_dirname  # noqa: E402
@@ -85,20 +93,45 @@ def dump(
     )
     # Only the test pass may claim the run's `result.json`; a val dump writing one would
     # put a two-passage number where the benchmark's is expected.
-    if args.write_result or (args.partition == "test" and not (out_dir / "result.json").exists()):
-        (out_dir / "result.json").write_text(result.to_json())
+    result_path = out_dir / "result.json"
+    if args.write_result or (args.partition == "test" and not result_path.exists()):
+        if result_path.exists():
+            # evaluate() recomputes the metrics only; the training time and pipeline cost
+            # run_benchmark.py recorded are not re-measured here, so keep them.
+            previous = json.loads(result_path.read_text())
+            for field in ("train_seconds", "cost", "inference_seconds_per_frame"):
+                if not getattr(result, field, None) and previous.get(field) is not None:
+                    setattr(result, field, previous[field])
+        result_path.write_text(result.to_json())
         (out_dir / "result.md").write_text(result.to_markdown())
     print(result.to_markdown())
     print(f"\nwrote {predictions_dir} ({writer.n_records} frames, {writer.n_maps} maps)\n")
 
 
+def output_root(args) -> Path:
+    """Where the dump goes: beside the run of the same phase unless ``--out`` says otherwise.
+
+    Phase 1 writes next to its own checkpoints, as it always has. Phase 2 reuses those
+    checkpoints but its results live under ``outputs/runs_phase2``, so its dump must too, or
+    it would land beside — and be read as — the Phase 1 run.
+    """
+    if args.out:
+        return Path(args.out)
+    return Path(args.run_dir) if args.phase == 1 else Path(DEFAULT_OUT[2])
+
+
 def run(args) -> int:
-    if args.phase == 2:
+    if args.phase == 2 and args.baseline:
+        raise SystemExit("--baseline dumps are Phase 1 only")
+    if args.phase == 2 and not args.segmenter:
         raise SystemExit(
-            "Phase 2 dumps need a segmenter, which this script does not load yet. Run "
-            "scripts/run_benchmark.py --phase 2 for the metrics."
+            "--phase 2 needs --segmenter: a checkpoint from scripts/train_segmenter.py, or "
+            "'oracle' for the reference masks"
         )
+    if args.phase == 1 and args.segmenter:
+        raise SystemExit("--segmenter is Phase 2 only; pass --phase 2")
     split = limit(load_split(args.split, root=args.root), args.partition, args.max_passages)
+    out_root = output_root(args)
     base_meta = {
         "split": args.split,
         "partition": args.partition,
@@ -106,6 +139,8 @@ def run(args) -> int:
         "pooling": args.pooling,
         "protocol": args.protocol,
     }
+    if args.phase == 2:
+        base_meta["segmenter"] = args.segmenter
 
     if args.baseline:
         from conveyorad.baselines import BASELINES
@@ -116,7 +151,7 @@ def run(args) -> int:
             kwargs["noise"] = args.noise
         elif args.baseline not in ("chance",):
             kwargs = {}
-        out_dir = Path(args.out) / args.baseline / args.split / "fused"
+        out_dir = out_root / args.baseline / args.split / "fused"
         dump(
             split,
             factory(**kwargs),
@@ -127,12 +162,15 @@ def run(args) -> int:
         return 0
 
     from conveyorad.methods import get_method
+    from conveyorad.methods.pipeline import ANY_CAMERA, load_segmenter
 
     cls = get_method(args.method)
-    root = Path(args.run_dir) / args.method / args.split
+    checkpoints = Path(args.run_dir) / args.method / args.split
+    root = out_root / args.method / args.split
+    segmenter = load_segmenter(args.segmenter, device=args.device) if args.phase == 2 else None
 
     def load(camera: str):
-        path = root / "per-camera" / camera / "model.pt"
+        path = checkpoints / "per-camera" / camera / "model.pt"
         if not path.exists():
             raise SystemExit(
                 f"no checkpoint at {path} — fit it first with scripts/run_benchmark.py"
@@ -142,12 +180,11 @@ def run(args) -> int:
 
     if args.protocol == "per-camera":
         for camera in CAMERAS:
-            print(f"\n=== {args.method} / {args.split} / {camera} ===")
+            print(f"\n=== {args.method} / {args.split} / {camera} / phase {args.phase} ===")
             method = load(camera)
-            ordered = train_frames(split, args.partition, camera, args.phase)
             dump(
                 split,
-                method.predictor(ordered, with_maps=not args.no_maps),
+                predictor_for({camera: method}, args, split, segmenter=segmenter, cameras=[camera]),
                 root / "per-camera" / camera,
                 cameras=[camera],
                 args=args,
@@ -156,15 +193,13 @@ def run(args) -> int:
         return 0
 
     if args.protocol == "joint":
-        path = root / "joint" / "model.pt"
+        path = checkpoints / "joint" / "model.pt"
         if not path.exists():
             raise SystemExit(f"no checkpoint at {path}")
         method = cls.load(path, device=args.device)
-        # The harness interleaves the cameras; prime the prefetch in that same order.
-        ordered = stream_frames(split, args.partition, None, require_object=True)
         dump(
             split,
-            method.predictor(ordered, with_maps=not args.no_maps),
+            predictor_for({ANY_CAMERA: method}, args, split, segmenter=segmenter, cameras=None),
             root / "joint",
             args=args,
             meta={**base_meta, "method": args.method, "unit": "joint"},
@@ -174,6 +209,7 @@ def run(args) -> int:
     # fused: the three per-camera models plus the calibration the run was scored with.
     from conveyorad.methods.fusion import (
         CameraCalibration,
+        FusedPredictor,
         build_fused_predictor,
         calibrate_from_normal_frames,
     )
@@ -193,19 +229,30 @@ def run(args) -> int:
         )
         print(f"using the run's own calibration ({calibration.kind})")
     else:
+        # In Phase 2 the validation frames go through the segmenter too, as in run_benchmark.
         print(f"calibrating ({args.calibration}) on normal validation frames")
         calibration = calibrate_from_normal_frames(
             methods,
-            {c: train_frames(split, "val", c, args.phase) for c in CAMERAS},
+            {c: train_frames(split, "val", c) for c in CAMERAS},
             kind=args.calibration,
+            segmenter=segmenter,
         )
 
-    predictor = build_fused_predictor(
-        methods,
-        {c: train_frames(split, args.partition, c, args.phase) for c in CAMERAS},
-        calibration,
-        with_maps=not args.no_maps,
-    )
+    if args.phase == 2:
+        predictor = FusedPredictor(
+            predictors={
+                c: predictor_for({c: methods[c]}, args, split, segmenter=segmenter, cameras=[c])
+                for c in CAMERAS
+            },
+            calibration=calibration,
+        )
+    else:
+        predictor = build_fused_predictor(
+            methods,
+            {c: train_frames(split, args.partition, c) for c in CAMERAS},
+            calibration,
+            with_maps=not args.no_maps,
+        )
     dump(
         split,
         predictor,
@@ -234,8 +281,16 @@ def main() -> int:
     parser.add_argument("--split", default="one_class_nominal", choices=available_splits())
     parser.add_argument("--partition", default="test", choices=("train", "val", "test"))
     parser.add_argument("--root", default=default_data_root())
-    parser.add_argument("--run-dir", default="outputs/runs", help="where the checkpoints are")
-    parser.add_argument("--out", default="outputs/runs", help="baselines only: where to write")
+    parser.add_argument(
+        "--run-dir",
+        default="outputs/runs",
+        help="where the Phase 1 checkpoints are; Phase 2 reuses them",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="where to write; default the --run-dir (Phase 1) or outputs/runs_phase2 (Phase 2)",
+    )
     parser.add_argument("--protocol", default="fused", choices=("per-camera", "joint", "fused"))
     parser.add_argument(
         "--calibration",
@@ -247,6 +302,11 @@ def main() -> int:
         "--recalibrate", action="store_true", help="refit rather than reuse calibration.json"
     )
     parser.add_argument("--phase", type=int, default=1, choices=(1, 2))
+    parser.add_argument(
+        "--segmenter",
+        default=None,
+        help="Phase 2: a scripts/train_segmenter.py checkpoint, or 'oracle' (reference masks)",
+    )
     parser.add_argument("--pooling", default=DEFAULT_POOLING)
     parser.add_argument("--device", default="auto")
     parser.add_argument(

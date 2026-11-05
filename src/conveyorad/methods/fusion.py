@@ -169,6 +169,8 @@ class FusedPredictor:
         prediction = predictor(frame)
         if not isinstance(prediction, FramePrediction):
             prediction = FramePrediction(score=float(prediction))
+        if prediction.score is None:  # Phase 2, no object: nothing to calibrate
+            return prediction
 
         score = self.calibration.apply(camera, prediction.score)
         amap = prediction.anomaly_map
@@ -241,7 +243,8 @@ def calibrate_from_normal_frames(
         collected: list[float] = []
         for start in range(0, len(frames), batch_size):
             chunk = list(frames[start : start + batch_size])
-            collected += [p.score for p in predict(chunk, with_maps=False)]
+            # A Phase 2 frame with no object is unscored and says nothing about the scale.
+            collected += [p.score for p in predict(chunk, with_maps=False) if p.score is not None]
         scores[camera] = collected
     return CameraCalibration.fit(scores, kind=kind)
 

@@ -18,7 +18,8 @@ After training, the segmenter is run over the **test** partition once and its Io
 object-present decisions are written per condition and camera to ``segmentation.json`` /
 ``segmentation.md`` next to the checkpoint. That is a report, not model selection — nothing
 is chosen on it — and it is the same accounting a Phase 2 ``result.json`` carries.
-``--no-report`` skips it.
+Every frame's record and predicted mask go to ``frames-{partition}/`` beside it, for the
+results explorer's "Segmenter errors" page. ``--no-report`` skips both.
 """
 
 from __future__ import annotations
@@ -31,9 +32,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from conveyorad.cost import track_training_memory
 from conveyorad.evaluate import blind, stream
 from conveyorad.index import default_data_root
-from conveyorad.segmentation import SegmentationMetrics, compare_masks, load_reference_mask
+from conveyorad.segmentation import (
+    SegmentationMetrics,
+    SegmentationWriter,
+    compare_masks,
+    frames_dirname,
+    load_reference_mask,
+)
 from conveyorad.splits import available_splits, load_split
 
 
@@ -51,8 +59,23 @@ def parse_overrides(pairs: list[str]) -> dict:
     return out
 
 
-def report(segmenter, split, partition: str) -> tuple[dict, str]:
-    """IoU and object-present counts over ``partition``, overall, per condition and camera."""
+def memory_line(memory: dict) -> str:
+    def mb(value) -> str:
+        return "–" if value is None else f"{value / 2**20:.0f} MB"
+
+    return (
+        f"GPU {mb(memory['peak_gpu_allocated_bytes'])} allocated /"
+        f" {mb(memory['peak_gpu_reserved_bytes'])} reserved, host {mb(memory['peak_rss_bytes'])}"
+        f" ({memory['device_name']}; host includes the decoded training set)"
+    )
+
+
+def report(segmenter, split, partition: str, writer=None) -> tuple[dict, str]:
+    """IoU and object-present counts over ``partition``, overall, per condition and camera.
+
+    ``writer``, a :class:`~conveyorad.segmentation.SegmentationWriter`, also keeps every
+    frame's record and predicted mask, for the results explorer's "Segmenter errors" page.
+    """
     overall = SegmentationMetrics()
     by_condition: dict[str, SegmentationMetrics] = defaultdict(SegmentationMetrics)
     by_camera: dict[str, SegmentationMetrics] = defaultdict(SegmentationMetrics)
@@ -60,16 +83,17 @@ def report(segmenter, split, partition: str) -> tuple[dict, str]:
 
     def flush() -> None:
         predictions = segmenter.predict_batch([blind(frame) for _, _, frame in batch])
-        for (condition, camera, frame), prediction in zip(batch, predictions, strict=True):
-            compared = compare_masks(
-                prediction.mask, load_reference_mask(frame), prediction.present
-            )
-            for metrics in (overall, by_condition[condition], by_camera[camera]):
+        for (passage, camera, frame), prediction in zip(batch, predictions, strict=True):
+            reference = load_reference_mask(frame)
+            compared = compare_masks(prediction.mask, reference, prediction.present)
+            for metrics in (overall, by_condition[passage.passage_type], by_camera[camera]):
                 metrics.add(compared)
+            if writer is not None:
+                writer.add(passage, camera, frame, prediction, reference)
         batch.clear()
 
     for passage, camera, _view, frame in stream(split, partition):
-        batch.append((passage.passage_type, camera, frame))
+        batch.append((passage, camera, frame))
         if len(batch) >= segmenter.batch_size:
             flush()
     if batch:
@@ -137,14 +161,20 @@ def main() -> int:
     print(f"=== segmenter / {args.split} / {variant} ===")
     print(f"  {len(train)} training frames, {len(val)} validation frames -> {out}")
     segmenter = ObjectSegmenter(config)
-    segmenter.fit(train, val)
+    with track_training_memory(args.device) as train_memory:
+        segmenter.fit(train, val)
     segmenter.save(out)
     print(
         f"  trained in {segmenter.train_seconds:.0f}s, {segmenter.parameters() / 1e6:.2f} M params"
     )
+    print(f"  training peak: {memory_line(train_memory)}")
 
     if not args.no_report:
-        doc, markdown = report(segmenter, split, args.report_partition)
+        writer = SegmentationWriter(
+            out.parent / frames_dirname(args.report_partition), dataset_root=args.root
+        )
+        doc, markdown = report(segmenter, split, args.report_partition, writer)
+        writer.close()
         doc = {
             "split": args.split,
             "variant": variant,
@@ -152,9 +182,11 @@ def main() -> int:
             "train_frames": len(train),
             "train_seconds": segmenter.train_seconds,
             "parameters": segmenter.parameters(),
+            "train_memory": train_memory,
             "config": config.as_dict(),
             "groups": doc,
         }
+        markdown += f"\n\nTraining peak memory: {memory_line(train_memory)}\n"
         (out.parent / "segmentation.json").write_text(json.dumps(doc, indent=2))
         (out.parent / "segmentation.md").write_text(markdown)
         print()

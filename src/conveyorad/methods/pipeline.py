@@ -12,20 +12,19 @@ Two jobs, one class:
   read from disk, which is what "given" means.
 
 **Streaming.** A :class:`Pipeline` holds no frames and never asks for one; it answers the
-frame it is handed. Its only state is the last mask it predicted *with an object present* in
-each camera view, which is legal under the protocol (frame *t* may use frames before *t*).
+frame it is handed, and keeps no state from one frame to the next.
 
-**When no object is predicted.** The harness still needs a score and a map for the frame,
-so the anomaly model still runs, and the pipeline reports ``object_present=False``
-alongside. The window is centred on the **last mask this view predicted with the object
-present**, and the map is suppressed outside that mask — a belt conveys parts in a straight
-line, and a segmentation dropout in the middle of a passage is far likelier than the part
-vanishing. If the view has predicted no object yet (the part has not entered, or the first
-frames were missed), the window falls back to the image centre and the map is left
-unmasked, as :meth:`Crop.window` already does for an empty mask. Scoring such a frame as
-"normal" instead was rejected: a pipeline that stops inspecting whenever its segmenter
-misses would turn every segmentation failure on a defective part into a silent pass, and
-the harness could not tell that from detection.
+**When no object is predicted, nothing is scored.** The anomaly model does not run, and the
+prediction carries the segmentation (``object_present=False``) with no score and no map.
+There is no part to inspect, so any score would only describe whatever the crop happened to
+fall on — an empty belt at the image centre, or a distractor — and each method used to turn
+an empty mask into a different number (PatchCore scored it exactly 0, Dinomaly and
+EfficientAD scored the unmasked centre crop). The harness leaves such a frame out of every
+anomaly metric and counts the decision in the object-present table; a view or passage in
+which no frame had an object is scored as anomalous, because a part the pipeline never found
+cannot pass as normal (:func:`conveyorad.evaluate.evaluate`). A segmenter that misses a
+defective part mid-passage therefore shows up as object-present false negatives, and as
+defect frames missing from the frame metrics — not as a score computed on a guessed crop.
 
 **The preprocessing cache is off** whenever the crop comes from a predicted mask: the cached
 crop is keyed by frame, and would silently be the one centred on the *reference* mask.
@@ -110,7 +109,6 @@ class Pipeline:
                 method.config = replace(method.config, cache_dir=None)
         self.segmenter = segmenter
         self.with_maps = with_maps
-        self._last_present: dict[str, np.ndarray] = {}
 
     # -- routing ----------------------------------------------------------------
 
@@ -137,25 +135,10 @@ class Pipeline:
             total += int(self.segmenter.parameters())
         return int(total)
 
-    def reset(self) -> None:
-        """Forget the per-view stream state, e.g. between a timing pass and a real one."""
-        self._last_present.clear()
-
     # -- inference --------------------------------------------------------------
 
     def __call__(self, frame: Frame) -> FramePrediction:
         return self.predict_batch([frame])[0]
-
-    def crop_mask(self, frame: Frame, segmentation: Segmentation) -> np.ndarray:
-        """The mask the crop is centred on — see the module docstring for the fallback."""
-        view = str(frame.image.parent)
-        if segmentation.present:
-            self._last_present[view] = segmentation.mask
-            return segmentation.mask
-        held = self._last_present.get(view)
-        if held is not None and held.shape == segmentation.mask.shape:
-            return held
-        return np.zeros(segmentation.mask.shape, dtype=bool)
 
     def _segment(self, frames: Sequence[Frame]) -> list[Segmentation]:
         batch = getattr(self.segmenter, "predict_batch", None)
@@ -163,10 +146,10 @@ class Pipeline:
             return list(batch(frames))
         return [self.segmenter(frame) for frame in frames]
 
-    def predict_batch(self, frames: Sequence[Frame]) -> list[FramePrediction]:
-        """Frames in arrival order; consecutive frames sharing a model are batched."""
-        frames = list(frames)
-        segmentations = self._segment(frames) if self.segmenter is not None else None
+    def _run_models(
+        self, frames: Sequence[Frame], masks: Sequence[np.ndarray] | None
+    ) -> list[FramePrediction]:
+        """Anomaly model(s) on ``frames``; consecutive frames sharing a model are batched."""
         out: list[FramePrediction] = []
         start = 0
         while start < len(frames):
@@ -174,16 +157,29 @@ class Pipeline:
             end = start + 1
             while end < len(frames) and self.method_for(frames[end]) is method:
                 end += 1
-            chunk = frames[start:end]
-            if segmentations is None:
-                out += method.predict(chunk, with_maps=self.with_maps)
-            else:
-                segs = segmentations[start:end]
-                masks = [self.crop_mask(f, s) for f, s in zip(chunk, segs, strict=True)]
-                predictions = method.predict(chunk, with_maps=self.with_maps, object_masks=masks)
-                out += [
-                    replace(p, object_mask=s.mask, object_present=s.present)
-                    for p, s in zip(predictions, segs, strict=True)
-                ]
+            kwargs = {} if masks is None else {"object_masks": masks[start:end]}
+            out += method.predict(frames[start:end], with_maps=self.with_maps, **kwargs)
             start = end
+        return out
+
+    def predict_batch(self, frames: Sequence[Frame]) -> list[FramePrediction]:
+        """Frames in arrival order, one prediction each.
+
+        With a segmenter, only the frames it finds an object in reach the anomaly model; the
+        others come back with their segmentation and no score (see the module docstring).
+        """
+        frames = list(frames)
+        if self.segmenter is None:
+            return self._run_models(frames, None)
+        segmentations = self._segment(frames)
+        present = [i for i, s in enumerate(segmentations) if s.present]
+        scored = self._run_models(
+            [frames[i] for i in present], [segmentations[i].mask for i in present]
+        )
+        out = [
+            FramePrediction(score=None, object_mask=s.mask, object_present=False)
+            for s in segmentations
+        ]
+        for i, prediction in zip(present, scored, strict=True):
+            out[i] = replace(prediction, object_mask=segmentations[i].mask, object_present=True)
         return out

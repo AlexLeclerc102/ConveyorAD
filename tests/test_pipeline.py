@@ -2,8 +2,8 @@
 
 PatchCore on the toy set, because it fits in a forward pass. What is pinned is the wiring the
 harness cannot see from outside: the crop really is centred on the *predicted* mask, a missed
-object has a defined fallback, the cache cannot smuggle the reference crop back in, and with
-a perfect segmenter nothing at all changes.
+object never reaches the anomaly model, the cache cannot smuggle the reference crop back in,
+and with a perfect segmenter nothing at all changes.
 """
 
 from __future__ import annotations
@@ -29,6 +29,60 @@ def patchcore(toy_split):
     method = cls(cls.config_class(**TINY, coreset_ratio=0.25, reweight_neighbours=4))
     method.fit([f for f, _ in toy_split.frames("train", require_object=True)])
     return method
+
+
+def test_a_phase_2_dump_goes_beside_the_phase_2_run_and_keeps_the_segmentation(
+    patchcore, toy_split, tmp_path, monkeypatch
+):
+    """``dump_predictions.py --phase 2`` reuses Phase 1 checkpoints but not their directory."""
+    import argparse
+    import json
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import dump_predictions
+
+    from conveyorad.evaluate import DEFAULT_POOLING
+    from conveyorad.index import CAMERAS
+
+    runs, phase_2 = tmp_path / "runs", tmp_path / "runs_phase2"
+    for camera in CAMERAS:
+        patchcore.save(runs / "patchcore" / "toy" / "per-camera" / camera / "model.pt")
+    monkeypatch.setattr(dump_predictions, "load_split", lambda name, root: toy_split)
+    args = argparse.Namespace(
+        method="patchcore",
+        baseline=None,
+        noise=0.0,
+        split="toy",
+        partition="test",
+        root=str(toy_split.root),
+        run_dir=str(runs),
+        out=str(phase_2),
+        protocol="per-camera",
+        calibration="zscore",
+        recalibrate=False,
+        phase=2,
+        segmenter="oracle",
+        pooling=DEFAULT_POOLING,
+        device="cpu",
+        map_size=32,
+        no_maps=False,
+        max_passages=None,
+        write_result=False,
+    )
+    assert dump_predictions.run(args) == 0
+
+    written = phase_2 / "patchcore" / "toy" / "per-camera" / "camera_0" / "predictions"
+    lines = (written / "predictions.jsonl").read_text().splitlines()
+    records = [json.loads(line) for line in lines if line]
+    assert records and all(r["object_present"] and r["object_iou"] == 1.0 for r in records)
+    assert json.loads((written / "meta.json").read_text())["segmenter"] == "oracle"
+    assert not (runs / "patchcore" / "toy" / "per-camera" / "camera_0" / "predictions").exists()
+
+    args.segmenter = None
+    with pytest.raises(SystemExit, match="--segmenter"):
+        dump_predictions.run(args)
 
 
 def _phase_free(result) -> dict:
@@ -94,30 +148,36 @@ class _Scripted:
         return Segmentation(mask=np.zeros_like(mask), present=False)
 
 
-def test_a_missed_object_holds_the_views_last_mask(patchcore, toy_split):
-    """The fallback of README §9: last mask with the object present, else the image centre."""
+def test_a_missed_object_never_reaches_the_anomaly_model(patchcore, toy_split, monkeypatch):
+    """README §9: no object, nothing to inspect — the prediction is the segmentation alone."""
     from conveyorad.methods.pipeline import ANY_CAMERA, Pipeline
 
     view = next(iter(toy_split.passages("test")[0].views.values()))
     first, second = view.frames[0], view.frames[1]
+    alone = Pipeline({ANY_CAMERA: patchcore}, segmenter=_Scripted({first.stem}))(blind(first))
+
+    batches = []
+    original = patchcore.predict
+
+    def counted(frames, **kwargs):
+        batches.append(len(frames))
+        return original(frames, **kwargs)
+
+    monkeypatch.setattr(patchcore, "predict", counted)
     pipeline = Pipeline({ANY_CAMERA: patchcore}, segmenter=_Scripted({first.stem}))
+    found, missed = pipeline.predict_batch([blind(first), blind(second)])
 
-    pipeline(blind(first))
-    missed = pipeline(blind(second))
+    assert batches == [1]  # only the frame with an object was scored
+    assert found.object_present is True
+    assert found.score == alone.score  # and exactly as it is on its own
     assert missed.object_present is False
-    assert not missed.object_mask.any()  # the harness scores what was predicted...
-    held = patchcore.predict([second], object_masks=[load_reference_mask(first)])[0]
-    assert missed.score == held.score  # ...but the crop used the held mask
+    assert missed.score is None and missed.anomaly_map is None
+    assert not missed.object_mask.any()
 
-    # A view that has never seen the object falls back to the centre, unmasked.
-    fresh = Pipeline({ANY_CAMERA: patchcore}, segmenter=_Scripted())
-    empty = np.zeros_like(load_reference_mask(second))
-    centred = patchcore.predict([second], object_masks=[empty])[0]
-    assert fresh(blind(second)).score == centred.score
-    assert np.isfinite(centred.score)
-
-    pipeline.reset()
-    assert pipeline(blind(second)).score == centred.score
+    # The same again frame by frame, the way the harness streams: still no model call.
+    batches.clear()
+    assert pipeline(blind(second)).score is None
+    assert batches == []
 
 
 def test_a_predicted_mask_never_reads_the_crop_cache(patchcore, toy_split, tmp_path):

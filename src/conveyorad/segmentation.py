@@ -10,6 +10,7 @@ score a segmenter without importing torch. The trained baseline lives in
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -162,3 +163,112 @@ class SegmentationMetrics:
             "n_iou_frames": self.n_iou_frames,
             "object_present": dict(self.present),
         }
+
+
+# ------------------------------------------------------------------ per-frame dump
+#
+# ``segmentation.json`` sums a segmenter's test pass into counts, which says *how many*
+# frames it got wrong and not *which*. The dump below keeps one record and one predicted
+# mask per frame, so the results explorer can list the misses and show them next to the
+# other two cameras at the same PTP instant.
+
+
+def frames_dirname(partition: str) -> str:
+    """Where a segmenter's per-frame dump of ``partition`` lives, next to its checkpoint."""
+    return f"frames-{partition}"
+
+
+SEGMENTATION_RECORDS_FILE = "segmentation.jsonl"
+
+#: ``(width, height)`` the predicted masks are stored at: the segmenter's own input size,
+#: so storing them there loses nothing the model resolved. About 2 KB a frame as a 1-bit PNG.
+STORED_MASK_SIZE = (640, 480)
+
+
+class SegmentationWriter:
+    """One JSON record and one predicted mask per frame, under ``out_dir``::
+
+        segmentation.jsonl
+        masks/{passage}/{camera}/{stem}.png
+
+    Everything is measured at native resolution against the reference mask, exactly as
+    :func:`compare_masks` does, so the records add up to ``segmentation.json``.
+    """
+
+    def __init__(self, out_dir: str | Path, *, dataset_root: str | Path | None = None) -> None:
+        self.out_dir = Path(out_dir)
+        (self.out_dir / "masks").mkdir(parents=True, exist_ok=True)
+        self.dataset_root = Path(dataset_root).expanduser().resolve() if dataset_root else None
+        self._fh = (self.out_dir / SEGMENTATION_RECORDS_FILE).open("w")
+        self.n_records = 0
+
+    def add(
+        self, passage, camera: str, frame: Frame, prediction: Segmentation, reference: np.ndarray
+    ) -> dict:
+        from PIL import Image
+
+        predicted = resize_mask(prediction.mask, reference.shape)
+        intersection = int(np.count_nonzero(predicted & reference))
+        union = int(np.count_nonzero(predicted | reference))
+        reference_px = int(np.count_nonzero(reference))
+        predicted_px = int(np.count_nonzero(predicted))
+
+        # The crop is centred on the predicted mask, so how far its centre sits from the
+        # reference's decides what the anomaly model sees — more than the IoU does.
+        shift = None
+        if reference_px and predicted_px:
+            ref_yx = np.argwhere(reference).mean(axis=0)
+            pred_yx = np.argwhere(predicted).mean(axis=0)
+            shift = float(np.hypot(*(ref_yx - pred_yx)) / np.sqrt(reference_px))
+
+        relative = Path("masks") / passage.key.replace("/", "__") / camera / f"{frame.stem}.png"
+        path = self.out_dir / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        small = Image.fromarray(predicted.astype(np.uint8) * 255).resize(
+            STORED_MASK_SIZE, Image.BOX
+        )
+        Image.fromarray(np.asarray(small) >= 128).save(path, optimize=True)
+
+        record = {
+            "id": f"{passage.key}/{camera}/{frame.stem}",
+            "passage": passage.key,
+            "passage_label": passage.label,
+            "condition": passage.passage_type,
+            "part_id": passage.part_id or "-",
+            "passage_id": passage.passage_id,
+            "camera": camera,
+            "stem": frame.stem,
+            "frame_index": frame.frame_index,
+            "image": self._relative(frame.image),
+            "object_in_view": bool(reference_px),
+            "predicted_present": bool(prediction.present),
+            "iou": intersection / union if union else None,
+            "intersection": intersection,
+            "union": union,
+            "reference_px": reference_px,
+            "predicted_px": predicted_px,
+            "missed_px": reference_px - intersection,
+            "extra_px": predicted_px - intersection,
+            "centroid_shift_rel": shift,
+            "mask": str(relative),
+        }
+        self._fh.write(json.dumps(record) + "\n")
+        self.n_records += 1
+        return record
+
+    def _relative(self, path: Path) -> str:
+        if self.dataset_root is None:
+            return str(path)
+        try:
+            return str(Path(path).resolve().relative_to(self.dataset_root))
+        except ValueError:
+            return str(path)
+
+    def close(self) -> Path:
+        self._fh.close()
+        return self.out_dir
+
+
+def read_segmentation_records(directory: str | Path) -> list[dict]:
+    with (Path(directory) / SEGMENTATION_RECORDS_FILE).open() as fh:
+        return [json.loads(line) for line in fh if line.strip()]

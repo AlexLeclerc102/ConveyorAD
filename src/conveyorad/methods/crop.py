@@ -33,11 +33,10 @@ use the reference masks, only inference may not — so a Phase 1 checkpoint sees
 was trained on, and the only change is where the window is centred. A mask that is too
 large (a distractor segmented with the part) moves the centre, never the side.
 
-**When no object is predicted**, :meth:`Crop.window` falls back to the image centre, as it
-always has for an empty mask. The pipeline decides what mask to pass before that happens:
-:class:`conveyorad.methods.pipeline.Pipeline` holds the last mask its view predicted with
-the object present, and only reaches the image-centre fallback when there is none yet. Its
-docstring gives the reasons.
+**When no object is predicted**, nothing reaches the crop:
+:class:`conveyorad.methods.pipeline.Pipeline` does not run the anomaly model on such a frame
+(its docstring gives the reasons). :meth:`Crop.window` still falls back to the image centre
+for an empty mask, so that a direct call does not crash.
 """
 
 from __future__ import annotations
@@ -109,9 +108,9 @@ class Crop:
         Centred on the centre of the mask's bounding box and clamped to the image bounds.
         Clamped, not shrunk: the side is what keeps the scale constant, so a window that
         would run off the edge slides back inside instead of getting smaller. If the mask is
-        empty — the part out of view (the 14 frames of README §6), or a Phase 2 segmenter
-        predicting no object — the window falls back to the image centre. Phase 1 drops
-        those frames; Phase 2 scores them, and a predictor must not crash on one.
+        empty the window falls back to the image centre. Neither phase scores such a frame —
+        Phase 1 drops the 14 of README §6 and a Phase 2 pipeline does not run the anomaly
+        model without an object — so this only keeps a direct call from crashing.
 
         ``mask`` is the reference mask read from disk when omitted, which only Phase 1 may
         do; a Phase 2 pipeline always passes its predicted mask.

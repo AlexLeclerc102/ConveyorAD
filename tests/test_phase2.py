@@ -57,7 +57,12 @@ def test_an_oracle_segmenter_reproduces_phase_1_exactly(toy_split):
     assert "segmentation" not in phase1.as_dict()
 
 
-def test_phase_2_keeps_the_frames_without_an_object(stream_split):
+def test_phase_2_keeps_the_frames_without_an_object_but_does_not_score_them(stream_split):
+    """Every frame is handed over; the ones found empty count only as segmentation.
+
+    With the reference masks as segmentation those are exactly the frames Phase 1 drops, so
+    every anomaly number — frame, pixel, view, passage — is Phase 1's.
+    """
     predictor = Oracle(noise=0.3)
     phase1 = evaluate(stream_split, predictor, phase=1, progress=False)
     phase2 = evaluate(
@@ -67,10 +72,61 @@ def test_phase_2_keeps_the_frames_without_an_object(stream_split):
     assert phase2.n_frames == phase1.n_frames + absent
     present = phase2.segmentation["all"].present
     assert present == {"tp": phase1.n_frames, "fp": 0, "fn": 0, "tn": absent}
-    # An empty object mask has an empty pixel region, so the pixel numbers do not move.
-    assert phase2.as_dict()["pixel"] == phase1.as_dict()["pixel"]
     by_condition = phase2.segmentation_by_condition["with_background_objects"]
     assert by_condition.present["tn"] == absent
+    doc1, doc2 = _phase_free(phase1), _phase_free(phase2)
+    doc1.pop("n_frames", None)
+    doc2.pop("n_frames", None)
+    assert doc2 == doc1
+
+
+def test_only_a_frame_without_an_object_may_go_unscored(toy_split):
+    @dataclass
+    class Unscored:
+        def __call__(self, frame) -> FramePrediction:
+            mask = load_reference_mask(frame)
+            return FramePrediction(score=None, object_mask=mask, object_present=True)
+
+    with pytest.raises(ValueError, match="without a score"):
+        evaluate(toy_split, Unscored(), phase=2, progress=False)
+    with pytest.raises(ValueError, match="without a score"):
+        evaluate(toy_split, lambda frame: FramePrediction(score=None), phase=1, progress=False)
+
+
+@dataclass
+class _NeverFinds:
+    """Finds the object everywhere except in one camera view, where it never does."""
+
+    passage_id: str
+    camera: str
+
+    def __call__(self, frame) -> Segmentation:
+        mask = load_reference_mask(frame)
+        parts = frame.image.parts
+        if self.passage_id in parts and self.camera in parts:
+            return Segmentation(mask=np.zeros_like(mask), present=False)
+        return Segmentation(mask=mask, present=bool(mask.any()))
+
+
+def test_a_view_where_the_object_is_never_found_is_scored_anomalous(toy_split):
+    """No frame of a view scored: the part was never found, and that cannot pass as normal."""
+    ok = next(p for p in toy_split.passages("test") if p.label == "OK")
+    camera = next(iter(ok.views))
+    phase1 = evaluate(toy_split, Oracle(), phase=1, cameras=[camera], progress=False)
+    view1 = phase1.view["mean"]["all"]
+    assert view1.auroc == 1.0  # the oracle separates every view
+
+    phase2 = evaluate(
+        toy_split,
+        WithSegmenter(Oracle(), _NeverFinds(ok.passage_id, camera)),
+        phase=2,
+        cameras=[camera],
+        progress=False,
+    )
+    view2 = phase2.view["mean"]["all"]
+    assert (view2.n_normal, view2.n_anomalous) == (view1.n_normal, view1.n_anomalous)
+    # That OK view now ranks above every anomalous one: it loses exactly its own pairs.
+    assert view2.auroc == pytest.approx(1.0 - 1.0 / view2.n_normal)
 
 
 def test_the_pixel_region_keeps_a_defect_that_straddles_the_outline(stream_split):
@@ -115,9 +171,10 @@ def test_a_segmenter_that_misses_the_object_is_scored_as_such(toy_split):
     # Every missed frame is a zero-IoU frame, every other one is perfect.
     assert segmentation.mean_iou == pytest.approx((missing.calls - missed) / missing.calls)
     assert segmentation.iou < 1.0
-    # The baseline's anomaly score does not use the mask, so detection is unchanged; what a
-    # miss does to a real method's crop is pinned in test_pipeline.py.
-    assert phase2.frame["all"].as_dict() == phase1.frame["all"].as_dict()
+    # A missed frame is not scored: it leaves the frame metrics instead of moving them.
+    scored = phase2.frame["all"]
+    assert scored.n_normal + scored.n_anomalous == missing.calls - missed
+    assert phase1.frame["all"].n_normal + phase1.frame["all"].n_anomalous == missing.calls
     payload = json.loads(phase2.to_json())
     assert payload["segmentation"]["all"]["object_present"]["fn"] == missed
     assert "Object segmentation" in phase2.to_markdown()

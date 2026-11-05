@@ -45,6 +45,13 @@ DEFAULT_RUN_ROOTS = tuple(
     for part in os.environ.get("CONVEYORAD_RUNS", ",".join(lib.DEFAULT_RUN_ROOTS)).split(",")
     if part.strip()
 )
+SEGMENTER_ROOTS = tuple(
+    part.strip()
+    for part in os.environ.get(
+        "CONVEYORAD_SEGMENTERS", ",".join(lib.DEFAULT_SEGMENTER_ROOTS)
+    ).split(",")
+    if part.strip()
+)
 
 st.set_page_config(page_title="ConveyorAD results", layout="wide")
 
@@ -136,6 +143,7 @@ page = st.sidebar.radio(
         "Scores & ROC",
         "Failure explorer",
         "Passage timeline",
+        "Segmenter errors",
     ],
 )
 st.sidebar.caption(
@@ -883,11 +891,267 @@ def page_timeline() -> None:
     show_frame(record, selected, options)
 
 
+# ----------------------------------------------------------------- segmenter errors
+
+
+@st.cache_data(show_spinner="Loading segmentation…")
+def _segmentation(directory: str, _stamp: float) -> pd.DataFrame:
+    return lib.segmentation_frame(directory)
+
+
+@st.cache_data(show_spinner=False, max_entries=96)
+def _segmentation_overlay(image, predicted, reference, alpha, width, crop):
+    return lib.segmentation_overlay(
+        image, predicted, reference, alpha=alpha, width=width, crop=crop
+    )
+
+
+def _move_frame(indices: list[int], targets: list[int], step: int) -> None:
+    """Button callback: the next / previous of ``targets`` from the slider's frame."""
+    current = st.session_state.get("seg_frame", indices[0])
+    if step > 0:
+        later = [i for i in targets if i > current]
+        st.session_state["seg_frame"] = later[0] if later else current
+    else:
+        earlier = [i for i in targets if i < current]
+        st.session_state["seg_frame"] = earlier[-1] if earlier else current
+
+
+def page_segmenter() -> None:
+    st.header("Segmenter errors")
+    st.caption(
+        "Phase 2's segmenter, frame by frame, against the reference object mask. Pick an "
+        "error to open its passage: the three cameras at the same PTP instant, and a slider "
+        "through the crossing. Every split shares one test set, so the segmenters of "
+        "different splits fail on the same frames and can be compared directly."
+    )
+    dumps = lib.discover_segmenter_dumps(SEGMENTER_ROOTS)
+    if chosen_split != "(all)":
+        dumps = [d for d in dumps if d.split == chosen_split]
+    if not dumps:
+        st.warning(
+            "No per-frame segmentation dump in this selection. Write one for every trained "
+            "segmenter with:\n\n```\nuv run python scripts/dump_segmentation.py\n```"
+        )
+        return
+    ids = [d.id for d in dumps]
+    dump = dumps[ids.index(st.selectbox("Segmenter", ids, key="seg_dump"))]
+    records = dump.directory / "segmentation.jsonl"
+    frame = _segmentation(str(dump.directory), _stamp_of([records]))
+    if frame.empty:
+        st.info("This dump is empty.")
+        return
+
+    c1, c2, c3, c4 = st.columns([2, 2, 2, 3])
+    threshold = c1.slider("Low IoU below", 0.0, 1.0, 0.8, 0.05, key="seg_threshold")
+    conditions = sorted(frame["condition"].unique())
+    cameras = sorted(frame["camera"].unique())
+    keep_conditions = c2.multiselect("Condition", conditions, conditions, key="seg_cond")
+    keep_cameras = c3.multiselect("Camera", cameras, cameras, key="seg_cam")
+    kinds = c4.multiselect(
+        "Error kinds", lib.SEGMENTATION_ERRORS, list(lib.SEGMENTATION_ERRORS), key="seg_kinds"
+    )
+    labelled = lib.label_segmentation_errors(frame, threshold)
+    filtered = labelled[
+        labelled["condition"].isin(keep_conditions) & labelled["camera"].isin(keep_cameras)
+    ]
+    errors = lib.segmentation_errors(filtered, kinds)
+
+    union = filtered["union"].sum()
+    metric_row(
+        {
+            "frames": len(filtered),
+            "pooled IoU": fmt(filtered["intersection"].sum() / union if union else None),
+            "missed object": int((filtered["error"] == "missed object").sum()),
+            "phantom object": int((filtered["error"] == "phantom object").sum()),
+            f"IoU < {threshold:.2f}": int((filtered["error"] == "low IoU").sum()),
+            "passages affected": errors["passage"].nunique(),
+        }
+    )
+
+    by_frame, by_passage = st.tabs(["Error frames", "Passages"])
+    pick = None
+    with by_frame:
+        if errors.empty:
+            st.success("No error frames under these filters.")
+        else:
+            columns = [
+                "error",
+                "iou",
+                "condition",
+                "camera",
+                "frame_index",
+                "passage",
+                "missed_px",
+                "extra_px",
+                "centroid_shift_rel",
+            ]
+            shown = errors.head(500)
+            event = st.dataframe(
+                shown[columns],
+                width="stretch",
+                hide_index=True,
+                height=260,
+                on_select="rerun",
+                selection_mode="single-row",
+                column_config={
+                    "iou": st.column_config.NumberColumn(format="%.3f"),
+                    "centroid_shift_rel": st.column_config.NumberColumn(
+                        "crop shift",
+                        format="%.2f",
+                        help="distance between the predicted and reference centroids, in "
+                        "object sizes — how far the Phase 2 crop moved",
+                    ),
+                },
+                key="seg_frame_table",
+            )
+            if event and event.selection and event.selection.rows:
+                row = shown.iloc[event.selection.rows[0]]
+                pick = ("frame", row["passage"], int(row["frame_index"]))
+    with by_passage:
+        passages = lib.passage_error_table(
+            filtered.assign(error=filtered["error"].where(filtered["error"].isin(kinds), "ok"))
+        )
+        event = st.dataframe(
+            passages,
+            width="stretch",
+            hide_index=True,
+            height=260,
+            on_select="rerun",
+            selection_mode="single-row",
+            column_config={"worst_iou": st.column_config.NumberColumn(format="%.3f")},
+            key="seg_passage_table",
+        )
+        if event and event.selection and event.selection.rows:
+            passage_key = passages.iloc[event.selection.rows[0]]["passage"]
+            first = errors[errors["passage"] == passage_key]["frame_index"]
+            pick = ("passage", passage_key, int(first.min()) if not first.empty else None)
+
+    # A new pick in either table moves the viewer; otherwise the slider and buttons own it.
+    if pick is not None and st.session_state.get("seg_last_pick") != pick:
+        st.session_state["seg_last_pick"] = pick
+        st.session_state["seg_passage"] = pick[1]
+        if pick[2] is not None:
+            st.session_state["seg_frame"] = pick[2]
+
+    st.subheader("Passage")
+    error_counts = errors.groupby("passage").size()
+    all_passages = sorted(labelled["passage"].unique(), key=lambda p: (-error_counts.get(p, 0), p))
+    if st.session_state.get("seg_passage") not in all_passages:
+        st.session_state["seg_passage"] = all_passages[0]
+    passage = st.selectbox(
+        "Passage",
+        all_passages,
+        key="seg_passage",
+        format_func=lambda p: f"{p} · {error_counts.get(p, 0)} error frames",
+    )
+    rows = labelled[labelled["passage"] == passage]
+    indices = sorted(int(i) for i in rows["frame_index"].unique())
+    error_indices = sorted(
+        int(i) for i in errors.loc[errors["passage"] == passage, "frame_index"].unique()
+    )
+    if st.session_state.get("seg_frame") not in indices:
+        st.session_state["seg_frame"] = error_indices[0] if error_indices else indices[0]
+
+    b1, b2, b3, b4 = st.columns(4)
+    b1.button("◀ previous error", on_click=_move_frame, args=(indices, error_indices, -1))
+    b2.button("◀ previous frame", on_click=_move_frame, args=(indices, indices, -1))
+    b3.button("next frame ▶", on_click=_move_frame, args=(indices, indices, 1))
+    b4.button("next error ▶", on_click=_move_frame, args=(indices, error_indices, 1))
+    index = st.select_slider(
+        "Frame (PTP index — the same instant on all three cameras)",
+        options=indices,
+        key="seg_frame",
+    )
+
+    timeline = rows.dropna(subset=["iou"])
+    marks = rows[rows["error"].isin(kinds)].assign(iou=lambda f: f["iou"].fillna(0))
+    base = alt.Chart(timeline).encode(
+        x=alt.X("frame_index:Q", title="PTP frame index", scale=alt.Scale(nice=False)),
+        y=alt.Y("iou:Q", scale=alt.Scale(domain=[0, 1]), title="IoU"),
+        color=alt.Color("camera:N", legend=alt.Legend(orient="bottom")),
+    )
+    layers = [
+        base.mark_line(point=True).encode(tooltip=["camera", "frame_index", "iou", "error"]),
+        alt.Chart(marks)
+        .mark_point(size=160, shape="diamond", filled=False, strokeWidth=2)
+        .encode(
+            x="frame_index:Q",
+            y="iou:Q",
+            color="camera:N",
+            tooltip=["camera", "frame_index", "iou", "error"],
+        ),
+        alt.Chart(pd.DataFrame({"y": [threshold]}))
+        .mark_rule(strokeDash=[4, 4], color="grey")
+        .encode(y="y:Q"),
+        alt.Chart(pd.DataFrame({"x": [index]})).mark_rule(color="orange").encode(x="x:Q"),
+    ]
+    st.altair_chart(alt.layer(*layers).properties(height=200), width="stretch")
+    st.caption(
+        "Diamonds: error frames. Dashed: the low-IoU threshold. Orange: the frame shown below. "
+        "A missed or phantom object sits at IoU 0."
+    )
+
+    with st.expander("Display", expanded=False):
+        d1, d2, d3 = st.columns(3)
+        alpha = d1.slider("Fill opacity", 0.0, 1.0, 0.5, 0.05, key="seg_alpha")
+        width = d2.select_slider("Width (px)", [320, 420, 520, 700], value=520, key="seg_w")
+        crop = d3.checkbox("Zoom on the masks", False, key="seg_crop")
+
+    columns = st.columns(len(cameras))
+    for column, camera in zip(columns, cameras, strict=True):
+        with column:
+            st.markdown(f"**{camera}**")
+            match = rows[(rows["camera"] == camera) & (rows["frame_index"] == index)]
+            if match.empty:
+                st.info("Not in this camera's recorded range at this instant.")
+                continue
+            record = match.iloc[0].to_dict()
+            paths = lib.frame_paths(record, dataset_root)
+            st.image(
+                _segmentation_overlay(
+                    str(paths["image"]),
+                    str(dump.directory / record["mask"]),
+                    str(paths["object"]),
+                    alpha,
+                    width,
+                    crop,
+                ),
+                width="stretch",
+            )
+            verdict = record["error"]
+            colour = "green" if verdict == "ok" else "red"
+            shift = record.get("centroid_shift_rel")
+            st.caption(
+                f":{colour}[**{verdict}**] · IoU {fmt(record['iou'])} · "
+                f"in view {'yes' if record['object_in_view'] else 'no'} / predicted "
+                f"{'yes' if record['predicted_present'] else 'no'} · missed "
+                f"{record['missed_px']} px · extra {record['extra_px']} px"
+                + (f" · crop shift {shift:.2f}" if pd.notna(shift) else "")
+            )
+
+    colours = lib.SEGMENTATION_COLOURS
+    st.markdown(
+        " ".join(
+            f"<span style='background:rgb{colours[k]};padding:2px 8px;margin:2px;"
+            f"border-radius:3px;color:#000'>{label}</span>"
+            for k, label in (
+                ("agreed", "both"),
+                ("missed", "missed (reference only)"),
+                ("extra", "extra (prediction only)"),
+            )
+        )
+        + " · white outline: reference mask",
+        unsafe_allow_html=True,
+    )
+
+
 PAGES = {
     "Leaderboard": page_leaderboard,
     "Breakdowns": page_breakdowns,
     "Scores & ROC": page_scores,
     "Failure explorer": page_failures,
     "Passage timeline": page_timeline,
+    "Segmenter errors": page_segmenter,
 }
 PAGES[page]()

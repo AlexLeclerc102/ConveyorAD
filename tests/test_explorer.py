@@ -265,6 +265,106 @@ def test_heat_style_shades_only_the_numeric_subset():
     assert styles["auroc"].iloc[0] != styles["auroc"].iloc[1]
 
 
+# ----------------------------------------------------------------- segmenter errors
+
+
+@pytest.fixture(scope="module")
+def segmenter_tree(toy_split, tmp_path_factory, tiny_dataset):
+    """A segmentation dump with one frame of each error kind, and correct frames otherwise."""
+    from conveyorad.evaluate import stream
+    from conveyorad.segmentation import (
+        Segmentation,
+        SegmentationWriter,
+        frames_dirname,
+        load_reference_mask,
+    )
+
+    root, _ = tiny_dataset
+    segmenters = tmp_path_factory.mktemp("segmenters")
+    writer = SegmentationWriter(
+        segmenters / "toy" / "ok" / frames_dirname("test"), dataset_root=root
+    )
+    for i, (passage, camera, _view, frame) in enumerate(stream(toy_split, "test")):
+        reference = load_reference_mask(frame)
+        if i == 0:  # missed object
+            prediction = Segmentation(np.zeros_like(reference), present=False)
+        elif i == 1:  # the right object, half of it
+            half = reference.copy()
+            half[:, : half.shape[1] // 2 + 4] = False
+            prediction = Segmentation(half, present=True)
+        else:
+            prediction = Segmentation(reference, present=bool(reference.any()))
+        writer.add(passage, camera, frame, prediction, reference)
+    writer.close()
+    return segmenters, root
+
+
+def test_segmentation_errors_are_named_and_ranked(segmenter_tree):
+    segmenters, _ = segmenter_tree
+    (dump,) = lib.discover_segmenter_dumps([segmenters])
+    assert (dump.split, dump.variant, dump.partition) == ("toy", "ok", "test")
+    frame = lib.label_segmentation_errors(lib.segmentation_frame(dump.directory), 0.8)
+    assert set(frame["error"]) == {"missed object", "low IoU", "ok"}
+    errors = lib.segmentation_errors(frame, lib.SEGMENTATION_ERRORS)
+    assert errors["error"].tolist() == ["missed object", "low IoU"]
+    missed = errors.iloc[0]
+    assert missed["iou"] == 0 and missed["missed_px"] == missed["reference_px"]
+    # The pooled counts add up the way SegmentationMetrics pools them.
+    assert frame["intersection"].sum() < frame["union"].sum()
+
+    table = lib.passage_error_table(frame)
+    assert table.iloc[0]["errors"] == 2 and table["errors"].sum() == 2
+
+
+def test_segmentation_overlay_colours_missed_and_agreed_pixels(segmenter_tree):
+    segmenters, root = segmenter_tree
+    (dump,) = lib.discover_segmenter_dumps([segmenters])
+    frame = lib.label_segmentation_errors(lib.segmentation_frame(dump.directory), 0.8)
+    record = frame[frame["error"] == "low IoU"].iloc[0].to_dict()
+    paths = lib.frame_paths(record, root)
+    image = np.asarray(
+        lib.segmentation_overlay(
+            paths["image"], dump.directory / record["mask"], paths["object"], alpha=1.0, width=64
+        )
+    )
+    colours = {tuple(int(v) for v in px) for px in image.reshape(-1, 3)}
+    assert lib.SEGMENTATION_COLOURS["missed"] in colours
+    assert lib.SEGMENTATION_COLOURS["agreed"] in colours
+
+
+def test_segmenter_page_opens_a_passage_on_all_three_cameras(run_tree, segmenter_tree, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    runs, root = run_tree
+    segmenters, _ = segmenter_tree
+    monkeypatch.setenv("CONVEYORAD_RUNS", str(runs))
+    monkeypatch.setenv("CONVEYORAD_ROOT", str(root))
+    monkeypatch.setenv("CONVEYORAD_SEGMENTERS", str(segmenters))
+    app = AppTest.from_file(str(APP_DIR / "results_explorer.py"), default_timeout=120)
+    app.run()
+    app.sidebar.radio[0].set_value("Segmenter errors").run()
+    assert not app.exception, app.exception
+    assert app.header[0].value == "Segmenter errors"
+    assert sum(e.type == "imgs" or e.type == "image" for e in app.main) >= 1
+
+    for label in ("next frame ▶", "next error ▶", "◀ previous error"):
+        next(b for b in app.button if b.label == label).click().run()
+        assert not app.exception, f"{label}: {app.exception}"
+
+
+def test_segmenter_page_without_a_dump_says_how_to_write_one(run_tree, tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    runs, _ = run_tree
+    monkeypatch.setenv("CONVEYORAD_RUNS", str(runs))
+    monkeypatch.setenv("CONVEYORAD_SEGMENTERS", str(tmp_path / "none"))
+    app = AppTest.from_file(str(APP_DIR / "results_explorer.py"), default_timeout=120)
+    app.run()
+    app.sidebar.radio[0].set_value("Segmenter errors").run()
+    assert not app.exception, app.exception
+    assert any("dump_segmentation" in w.value for w in app.warning)
+
+
 def test_heat_style_clamps_outside_its_range():
     import pandas as pd
 

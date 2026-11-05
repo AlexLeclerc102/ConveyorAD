@@ -139,31 +139,97 @@ def per_camera_table(runs: dict) -> str:
     return "\n".join(lines)
 
 
-def timing_table(runs: dict, protocol: str) -> str:
-    """Training time, one row per method.
+def load_training_memory(root: Path, split: str) -> dict[str, dict[str, dict]]:
+    """``{method: {unit: record}}`` from ``measure_training_memory.py``; a full run wins.
 
-    A mean over per-camera runs (or a dict-valued fused entry, also averaged) so the row
-    lines up with the headline table's "mean of 3". Inference is no longer here: it is part
-    of the whole-pipeline cost, :func:`cost_table`.
+    The segmenter's unit is its variant (``ok`` / ``ok+nok``), a method's its camera or
+    ``joint``. A missing directory is simply no records.
     """
-    lines = ["| Method | train time |", "|---|---:|"]
-    any_row = False
+    out: dict[str, dict[str, dict]] = {}
+    for path in sorted(root.glob(f"*/{split}/*.json")):
+        record = json.loads(path.read_text())
+        units = out.setdefault(record["method"], {})
+        held = units.get(record["unit"])
+        if held is not None and not held["shortened"] and record["shortened"]:
+            continue
+        units[record["unit"]] = record
+    return out
+
+
+def _training_row(label: str, seconds: list[float], records: list[dict]) -> str | None:
+    if not seconds and not records:
+        return None
+
+    def peak(key: str) -> str:
+        values = [r[key] for r in records if r.get(key) is not None]
+        return f"{max(values) / 2**20:.0f} MB" if values else "–"
+
+    run = "–"
+    if records:
+        # Describe the run the GPU peak came from, which is not always the first camera's.
+        top = max(records, key=lambda r: r.get("peak_gpu_allocated_bytes") or 0)
+        budget = ", ".join(f"{k}={v}" for k, v in top["budget"].items())
+        run = f"{budget if top['shortened'] else 'full'}, {top['device_name']}"
+    return (
+        f"| {label} | {f'{sum(seconds) / len(seconds):.1f}s' if seconds else '–'} |"
+        f" {peak('peak_gpu_allocated_bytes')} | {peak('peak_gpu_reserved_bytes')} |"
+        f" {peak('peak_rss_bytes')} | {run} |"
+    )
+
+
+def training_table(runs: dict, protocol: str, memory: dict) -> str:
+    """Training time and peak training memory (README §7, "Cost of training"), per model.
+
+    Time is a mean over the protocol's models, as in the headline's "mean of 3"; memory is
+    the largest of them — per-camera and fused take the three cameras' models, joint its one
+    — from ``memory`` (:func:`load_training_memory`), since the runs themselves reuse
+    checkpoints and measure nothing while training. A Phase 2 table adds a row per segmenter
+    the runs used; the oracle has no training.
+    """
+    rows: list[str | None] = []
+    segmenters: set[str] = set()
+    units = ("joint",) if protocol == "joint" else CAMERAS
     for method, protocols in sorted(runs.items()):
         results = protocols.get(protocol)
         if not results:
             continue
-        train_values = []
+        seconds: list[float] = []
         for r in results.values():
             train = r.get("train_seconds")
             if isinstance(train, dict):
-                train_values.extend(v for v in train.values() if v is not None)
+                seconds.extend(v for v in train.values() if v is not None)
             elif train is not None:
-                train_values.append(train)
-        if not train_values:
-            continue
-        any_row = True
-        lines.append(f"| {method} | {sum(train_values) / len(train_values):.1f}s |")
-    return "\n".join(lines) if any_row else ""
+                seconds.append(train)
+            segmenter = (r.get("pipeline") or {}).get("segmenter")
+            if segmenter and segmenter != "oracle":
+                segmenters.add(segmenter)
+        records = [memory.get(method, {}).get(u) for u in units]
+        rows.append(_training_row(method, seconds, [r for r in records if r]))
+
+    for checkpoint in map(Path, sorted(segmenters)):
+        variant = checkpoint.parent.name
+        report = checkpoint.parent / "segmentation.json"
+        train = json.loads(report.read_text()).get("train_seconds") if report.exists() else None
+        record = memory.get("segmenter", {}).get(variant)
+        rows.append(
+            _training_row(
+                f"segmenter ({variant})",
+                [train] if train is not None else [],
+                [record] if record else [],
+            )
+        )
+
+    kept = [r for r in rows if r]
+    if not kept:
+        return ""
+    header = [
+        (
+            "| Model | train time | peak GPU allocated | peak GPU reserved | peak host RSS |"
+            " memory run |"
+        ),
+        "|---|---:|---:|---:|---:|---|",
+    ]
+    return "\n".join([*header, *kept])
 
 
 #: 3 cameras x 15 fps on one device, when a run predates storing the budget with its cost.
@@ -304,10 +370,16 @@ def main() -> int:
         default="all",
         choices=(*PROTOCOLS, "all"),
     )
+    parser.add_argument(
+        "--training-memory",
+        default="outputs/training_memory",
+        help="where scripts/measure_training_memory.py wrote its records",
+    )
     args = parser.parse_args()
 
     out = args.out or ("outputs/runs" if args.phase == 1 else "outputs/runs_phase2")
     runs = load_runs(Path(out), args.split)
+    memory = load_training_memory(Path(args.training_memory), args.split)
     if not runs:
         print(f"no results under {out} for split {args.split!r}")
         return 1
@@ -327,10 +399,13 @@ def main() -> int:
         if cost:
             print("\n**Pipeline cost** (batch 1, JPEG decode to score + map; budget 22 ms/frame)\n")
             print(cost)
-        timing = timing_table(runs, protocol)
-        if timing:
-            print("\n**Training time**\n")
-            print(timing)
+        training = training_table(runs, protocol, memory)
+        if training:
+            print(
+                "\n**Training cost** (time: mean over the models; memory: the largest model,"
+                " from shortened runs of scripts/measure_training_memory.py)\n"
+            )
+            print(training)
         conditions = condition_table(runs, protocol)
         if conditions:
             print("\n**Frame AUROC per condition**\n")

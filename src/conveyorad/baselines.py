@@ -129,16 +129,18 @@ class WithSegmenter:
     For the baselines, whose anomaly score does not depend on the object mask: the anomaly
     predictor is called unchanged and the segmentation is attached. A real method's crop
     *does* depend on it, and is wired through :class:`conveyorad.methods.pipeline.Pipeline`
-    instead.
+    instead. Like the pipeline, a frame the segmenter finds no object in is not scored.
     """
 
     predictor: object
     segmenter: object
 
     def __call__(self, frame: Frame) -> FramePrediction:
+        segmentation = self.segmenter(frame)
+        if not segmentation.present:
+            return FramePrediction(score=None, object_mask=segmentation.mask, object_present=False)
         out = self.predictor(frame)
         prediction = out if isinstance(out, FramePrediction) else FramePrediction(float(out))
-        segmentation = self.segmenter(frame)
         return FramePrediction(
             score=prediction.score,
             anomaly_map=prediction.anomaly_map,

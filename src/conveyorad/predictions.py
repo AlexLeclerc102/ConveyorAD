@@ -222,7 +222,8 @@ class PredictionWriter:
             "frame_index": frame.frame_index,
             "y": int(obs.label),
             "unseen_defect": bool(obs.unseen_defect),
-            "score": float(obs.prediction.score),
+            # None: a Phase 2 frame with no object, which the pipeline did not score.
+            "score": None if obs.prediction.score is None else float(obs.prediction.score),
             "defect_classes": sorted(obs.defect_classes),
             "image": self._relative(frame.image),
             "has_map": False,
@@ -370,7 +371,9 @@ def frame_arrays(records: Sequence[dict]) -> tuple[np.ndarray, np.ndarray, list[
     """Image level: the label is the frame's own mask, never the OK/NOK folder.
 
     The third return is each frame's passage, the cluster an interval has to resample.
+    Unscored frames (Phase 2, no object) are left out, as the harness leaves them out.
     """
+    records = [r for r in records if r["score"] is not None]
     return (
         np.array([r["score"] for r in records], dtype=np.float64),
         np.array([r["y"] for r in records], dtype=int),
@@ -386,7 +389,10 @@ def group_scores(
     grouped: dict[object, list[dict]] = {}
     for r in records:
         grouped.setdefault(key(r), []).append(r)
-    scores = {k: np.array([r["score"] for r in v], dtype=np.float64) for k, v in grouped.items()}
+    scores = {
+        k: np.array([r["score"] for r in v if r["score"] is not None], dtype=np.float64)
+        for k, v in grouped.items()
+    }
     labels = {k: label(v) for k, v in grouped.items()}
     return scores, labels
 
@@ -416,11 +422,12 @@ def pooled_arrays(
 
     A view key is ``(passage, camera)`` and a passage key is the passage itself, so the
     cluster is the first element either way — which matters for a fused run, where one
-    passage contributes three views.
+    passage contributes three views. A unit with no scored frame pools to ``inf``, as in the
+    harness (:func:`conveyorad.evaluate.evaluate`).
     """
     keys = sorted(scores, key=str)
     return (
-        np.array([pooler(scores[k]) for k in keys]),
+        np.array([pooler(scores[k]) if scores[k].size else np.inf for k in keys]),
         np.array([labels[k] for k in keys]),
         [k[0] if isinstance(k, tuple) else k for k in keys],
     )

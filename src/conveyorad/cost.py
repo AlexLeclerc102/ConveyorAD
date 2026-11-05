@@ -32,7 +32,8 @@ from __future__ import annotations
 import platform
 import resource
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -198,6 +199,61 @@ def measure_cost(
                 measure_on_device, build, list(frames), device, **kwargs
             ).result()
     return out
+
+
+#: What a shortened training run must cover to reach its full-length memory peak, per method
+#: (README §7, "Cost of training"). Every loop here has fixed tensor shapes, so the GPU peak
+#: is set by the first optimiser step (activations, gradients and optimiser state all exist
+#: from then on) plus whatever the loop does once over the data: a validation pass, a
+#: normalisation pass, a quantile calibration. Those run in full at any length, so only the
+#: number of repeated steps is cut. PatchCore has no loop to cut — its peak is the memory
+#: bank, which grows with the training set — so it always runs in full.
+TRAINING_MEMORY_BUDGETS: dict[str, dict] = {
+    # Two epochs, not one: the first ends with the first validation and best-state copy.
+    "segmenter": {"epochs": 2},
+    "supersimplenet": {"epochs": 2},
+    # Teacher normalisation over the whole training set and quantile calibration over the
+    # validation set still run in full around these steps.
+    "efficientad": {"steps": 200},
+    "dinomaly": {"steps": 50, "warmup_steps": 10},
+    "patchcore": {},
+}
+
+
+@contextmanager
+def track_training_memory(device: str = "auto") -> Iterator[dict]:
+    """Peak memory over the ``with`` block; the yielded dict is filled in on exit.
+
+    ``peak_gpu_allocated_bytes`` is what tensors held (``max_memory_allocated``);
+    ``peak_gpu_reserved_bytes`` is what PyTorch's caching allocator took from the card
+    (``max_memory_reserved``), the closer of the two to whether a run fits. Neither counts
+    the CUDA context itself, a few hundred MB more in ``nvidia-smi``. ``peak_rss_bytes`` is
+    a process-lifetime maximum, so it is the training's only in a process that did nothing
+    before — ``scripts/measure_training_memory.py`` runs each fit in a fresh one.
+    """
+    import torch
+
+    from conveyorad.methods.nets import pick_device
+
+    resolved = pick_device(device)
+    cuda = resolved.type == "cuda"
+    if cuda:
+        torch.cuda.reset_peak_memory_stats(resolved)
+    out: dict = {"device": resolved.type, "device_name": device_name(str(resolved))}
+    started = time.perf_counter()
+    try:
+        yield out
+    finally:
+        if cuda:
+            torch.cuda.synchronize(resolved)
+        out.update(
+            seconds=time.perf_counter() - started,
+            peak_gpu_allocated_bytes=int(torch.cuda.max_memory_allocated(resolved))
+            if cuda
+            else None,
+            peak_gpu_reserved_bytes=int(torch.cuda.max_memory_reserved(resolved)) if cuda else None,
+            peak_rss_bytes=_peak_rss_bytes(),
+        )
 
 
 def budget_fields() -> dict:

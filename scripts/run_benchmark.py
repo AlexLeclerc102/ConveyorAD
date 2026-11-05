@@ -97,7 +97,9 @@ def measure_inference_timing(
         partition,
         cameras,
         DEFAULT_WARMUP_FRAMES + n_frames,
-        require_object=phase == 1,
+        # Both phases time frames with an object in view: a Phase 2 frame found empty skips
+        # the anomaly model, so timing one would understate what the pipeline costs.
+        require_object=True,
         blind_frames=phase == 2,
     )
     builder = functools.partial(

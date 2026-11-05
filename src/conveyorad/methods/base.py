@@ -338,17 +338,22 @@ def _mask_map(maps, weights):
 
     Filling with the per-image minimum over the object instead is scale-free and preserves
     the one property that matters: nothing outside the object can outrank anything inside.
+
+    An image whose mask has no pixel left at model resolution is returned untouched, and
+    that is decided **per image**. It used to be decided per batch: scored alone such an
+    image was left unmasked, while beside other frames its whole map was flattened to its
+    own minimum, so its score depended on which frames it was batched with.
     """
     import torch
 
     inside = weights > 0.5
-    if not bool(inside.any()):
+    has_object = inside.any(dim=(1, 2, 3), keepdim=True)
+    if not bool(has_object.any()):
         return maps
     filled = torch.where(inside, maps, torch.full_like(maps, float("inf")))
     floor = filled.amin(dim=(1, 2, 3), keepdim=True)
-    # An image whose object mask is empty has no minimum; leave it untouched.
-    floor = torch.where(torch.isfinite(floor), floor, maps.amin(dim=(1, 2, 3), keepdim=True))
-    return torch.where(inside, maps, floor.expand_as(maps))
+    masked = torch.where(inside, maps, floor.expand_as(maps))
+    return torch.where(has_object, masked, maps)
 
 
 class SequentialBatchPredictor:

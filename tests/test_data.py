@@ -9,6 +9,8 @@ checked against the uncached loader rather than against itself.
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pytest
 
@@ -52,6 +54,51 @@ def test_a_truncated_object_mask_cache_is_rebuilt(frame, tmp_path):
 
     np.testing.assert_array_equal(pre.object_mask(frame), load_object_mask(frame))
     assert path.exists()  # and rewritten, not merely deleted
+
+
+def _age(path, seconds=3600):
+    stat = path.stat()
+    os.utime(path, (stat.st_atime - seconds, stat.st_mtime - seconds))
+
+
+def _touch_after(source, cached):
+    """Make ``source`` newer than ``cached`` without changing its content (shared fixture)."""
+    os.utime(cached, (0, 0))
+    assert source.stat().st_mtime > cached.stat().st_mtime
+
+
+def test_a_repaired_object_mask_invalidates_its_cached_copy(frame, tmp_path):
+    """The cache is keyed by frame, so a mask fixed in the dataset used to be served stale."""
+    pre = Preprocessor(image_size=16, cache_dir=tmp_path)
+    pre.object_mask(frame)
+    path = pre._object_mask_cache_path(frame)
+    shape = load_object_mask(frame).shape
+    np.savez(path, packed=np.packbits(np.zeros(shape, bool)), shape=np.asarray(shape))
+
+    _touch_after(frame.object_mask, path)
+    np.testing.assert_array_equal(pre.object_mask(frame), load_object_mask(frame))
+
+
+def test_a_repaired_object_mask_invalidates_the_cached_crop(frame, tmp_path):
+    pre = Preprocessor(image_size=16, cache_dir=tmp_path)
+    expected = pre.image(frame)
+    path = pre._cache_path(frame)
+    np.save(path, np.zeros_like(expected))
+
+    _touch_after(frame.object_mask, path)
+    np.testing.assert_array_equal(pre.image(frame), expected)
+
+
+def test_a_cache_newer_than_its_sources_is_still_used(frame, tmp_path):
+    """Invalidation must not quietly turn the cache off."""
+    pre = Preprocessor(image_size=16, cache_dir=tmp_path)
+    expected = pre.image(frame)
+    path = pre._cache_path(frame)
+    np.save(path, np.zeros_like(expected))
+
+    assert not pre.image(frame).any()
+    _age(path, seconds=-3600)  # still newer after a clock skew of an hour
+    assert not pre.image(frame).any()
 
 
 def test_the_object_mask_works_without_a_cache(frame):

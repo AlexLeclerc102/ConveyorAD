@@ -135,6 +135,16 @@ class RunningPool:
         raise ValueError(f"pooling must be one of {sorted(POOLERS)}, got {pooling!r}")
 
 
+def _pooled(pool: RunningPool, pooling: str) -> float:
+    """A unit's pooled score, or ``inf`` when no frame of it had an object to score.
+
+    A part the pipeline never found anywhere in a view (or, for a fused or joint run, a
+    passage) cannot be passed as normal, so that unit ranks above every scored one. Every
+    unit metric is rank-based, so ``inf`` is exact rather than a tuned sentinel.
+    """
+    return pool.value(pooling) if pool.count else float("inf")
+
+
 @dataclass(frozen=True)
 class FramePrediction:
     """What a method returns for one image.
@@ -146,9 +156,13 @@ class FramePrediction:
     ``object_mask`` and ``object_present`` are the pipeline's own segmentation of the frame
     and its decision whether the part is in view. **Required in Phase 2**, ignored in
     Phase 1. The mask is resized (nearest) to native resolution if it is not already.
+
+    ``score`` is ``None`` for a Phase 2 frame the pipeline found no object in
+    (``object_present=False``): there is nothing to inspect, so the anomaly model does not
+    run and the frame is left out of every anomaly metric (README §7). Nowhere else.
     """
 
-    score: float
+    score: float | None
     anomaly_map: np.ndarray | None = None
     object_mask: np.ndarray | None = None
     object_present: bool | None = None
@@ -651,9 +665,13 @@ def evaluate(
     frames where the object is out of view. ``phase=2`` hands it :func:`blind` frames, keeps
     every frame, requires :attr:`FramePrediction.object_mask` and
     :attr:`FramePrediction.object_present` back, and refuses a predictor declaring
-    ``sees_future``. In both, pixel metrics are computed over :func:`pixel_region` of the
-    **reference** object mask, and frames arrive in :func:`stream` order. ``cameras``
-    restricts evaluation to a subset — pass one camera when following the default
+    ``sees_future``. A Phase 2 frame returned with ``score=None`` — allowed only with
+    ``object_present=False`` — is counted in the segmentation metrics and handed to the
+    recorder, but left out of every anomaly metric; a view or passage none of whose frames
+    was scored pools to ``inf``, i.e. anomalous. In both, pixel metrics are computed over
+    :func:`pixel_region` of the **reference** object mask, and frames arrive in
+    :func:`stream` order. ``cameras`` restricts evaluation to a subset — pass one camera when
+    following the default
     per-camera protocol, then combine the three results.
 
     ``exclude_unseen_defects`` drops, from the **frame and pixel** metrics, the frames of
@@ -727,12 +745,22 @@ def evaluate(
 
             label = frame_label(frame)
             prediction = _as_prediction(predictor(frame if phase == 1 else blind(frame)))
-            score = float(prediction.score)
+            # Phase 2: a frame the pipeline found no object in comes back unscored. It still
+            # counts in the segmentation metrics and reaches the recorder, and nothing else.
+            if prediction.score is None and (phase == 1 or prediction.object_present is not False):
+                raise ValueError(
+                    "only a Phase 2 frame reported with object_present=False may come back "
+                    f"without a score (README §7); got score=None for {frame.image}"
+                )
+            score = None if prediction.score is None else float(prediction.score)
             n_frames += 1
 
             view_key = (passage.key, camera_id)
-            view_pools.setdefault(view_key, RunningPool()).add(score)
-            passage_pools.setdefault(passage.key, RunningPool()).add(score)
+            view_pool = view_pools.setdefault(view_key, RunningPool())
+            passage_pool = passage_pools.setdefault(passage.key, RunningPool())
+            if score is not None:
+                view_pool.add(score)
+                passage_pool.add(score)
             passage_meta[passage.key] = (int(passage.label == "NOK"), condition)
 
             object_iou = None
@@ -789,7 +817,7 @@ def evaluate(
                     )
                 )
 
-            if unseen_defect:
+            if unseen_defect or score is None:
                 continue
 
             frames_all.add(score, label, passage.key)
@@ -819,7 +847,7 @@ def evaluate(
             continue
         condition = passage_meta[passage_key][1]
         for name in POOLERS:
-            pooled = pool.value(name)
+            pooled = _pooled(pool, name)
             view_groups[name].add(pooled, view_label, passage_key)
             view_by_condition[name][condition].add(pooled, view_label, passage_key)
 
@@ -828,7 +856,7 @@ def evaluate(
     for key, pool in passage_pools.items():
         label, condition = passage_meta[key]
         for name in POOLERS:
-            pooled = pool.value(name)
+            pooled = _pooled(pool, name)
             passage_groups[name].add(pooled, label, key)
             passage_by_condition[name][condition].add(pooled, label, key)
 

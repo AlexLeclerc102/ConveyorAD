@@ -178,7 +178,7 @@ mask — the part is out of frame or the propagation failed.
 
 **It does not contain every defect.** It follows the part's visible silhouette, so a defect
 on the outline pokes out of it and the empty socket of a missing screw can be cut out of it
-entirely; four frames have a collapsed mask of 5–7 px with the part in full view. The pixel
+entirely. The pixel
 metrics therefore score over the object mask **united with** the anomaly mask — see §6,
 issue 8.
 
@@ -293,6 +293,10 @@ uv run python scripts/results_table.py --split one_class_nominal
 uv run python scripts/dump_predictions.py --method patchcore --protocol fused
 uv run streamlit run app/results_explorer.py
 
+# Phase 2: which frames the segmenter gets wrong, per frame, for the explorer's
+# "Segmenter errors" page (the three cameras side by side, scrolled through a passage)
+uv run python scripts/dump_segmentation.py
+
 # Tests
 uv run --extra dev pytest
 ```
@@ -332,7 +336,7 @@ the dataset tree in `conveyorad_data_backups/`).
 | 5 | No per-pixel anomaly *type* ground truth | **fixed** — `{frame}_type.png` now shipped | `rasterize_typed_masks.py` |
 | 6 | Repair backups left inside the dataset | **fixed** — moved to a sibling directory | `collect_backups.py` |
 | 7 | **No OK passages for `half_closed_shutter`** | **permanent** — the rig is no longer available | — |
-| 8 | **Object masks do not contain every defect**, and 4 are collapsed (§6.3) | **open** — handled in evaluation | `evaluate.pixel_region` |
+| 8 | **Object masks do not contain every defect** (§6.3) | **open** — handled in evaluation | `evaluate.pixel_region` |
 
 Issue 7 cannot be fixed and should be treated as a property of the dataset rather than a
 defect to be resolved. It affects only view- and passage-level metrics for that one
@@ -353,9 +357,9 @@ not get "fixed" by mistake:
   entered, or has already left, the field of view; the segmentation correctly tracks the
   target and ignores the distractor objects that are present. Phase 1 must skip these
   frames (there is no region to inspect): pass `require_object=True` to `Split.frames`.
-  Phase 2 keeps them — an empty belt is a legitimate normal frame, a distractor with no
-  target present is a useful hard negative, and the pipeline must report that no object is
-  there (§7).
+  Phase 2 hands them over — the pipeline must report that no object is there (§7), and a
+  distractor with no target present is a useful hard negative for its segmenter — but does
+  not score them for anomalies, since there is still nothing to inspect.
 
 ### 6.1 How the mislabelled tracks were identified
 
@@ -441,10 +445,13 @@ from `{frame}_type.png`.
 | class | camera_0 | camera_1 | camera_2 | test set only (0 / 1 / 2) |
 |---|---:|---:|---:|---:|
 | `broken_terminal_slot` | **4.10 %** | 0.003 % | **4.10 %** | 4.13 / 0.004 / 4.35 % |
-| `missing_screw` | 0.08 % | 0.85 % | **3.61 %** | 0.11 / 0.43 / 0 % |
+| `missing_screw` | 0.07 % | 0.20 % | **2.13 %** | 0 / 0.43 / 0 % |
 | `ink_mark` | 0.02 % | 0.06 % | 0.08 % | same — test only |
 
-Three different causes, found by looking at the worst frames:
+Six camera_1 frames also carry 1–47 anomaly pixels with no type (91 in all, 3 of them
+outside the mask); they are left out of the table.
+
+Two causes, found by looking at the worst frames:
 
 * **Terminal slots straddle the outline.** The slots sit on the connector's edge, and
   the polygon runs a few pixels past the mask. 78–100 % of the outside pixels are within
@@ -455,14 +462,6 @@ Three different causes, found by looking at the worst frames:
   the mask follows the silhouette around it: 15–27 % of the defect is outside over the last
   frames of the passage. This is the failure the Phase 2 rules worry about in a *predicted*
   mask (§7), present in the reference. Part 1 is train-only in every split.
-* **Four collapsed masks.** The part is fully in view and the mask has 5–7 pixels, so 100 %
-  of the defect is "outside": `nominal/1/exp_20250812_152838/camera_2/000036`,
-  `nominal/1/exp_20250812_152917/camera_1/000037`,
-  `nominal/1/exp_20250812_152917/camera_2/000051` and
-  `nominal/2/exp_20250812_153636/camera_0/000041` — the last one in the test set. They are
-  not among the 14 empty frames noted above, because they are not empty, so Phase 1
-  keeps them and centres its crop on a handful of stray pixels.
-
 **What the harness does about it.** Pixel metrics are computed over **object mask ∪ anomaly
 mask** in both phases (`conveyorad.evaluate.pixel_region`). Every negative is the same as
 over the object mask alone; the union adds back only the defect pixels the mask cut off.
@@ -470,9 +469,11 @@ Frame labels come from the anomaly mask and were never affected.
 
 **Consequences worth knowing.**
 
-* Phase 1 pixel numbers written before this change counted those pixels as outside the
-  region, so they are not exactly comparable with runs after it. The difference is
-  concentrated in `broken_terminal_slot` on cameras 0 and 2.
+* Pixel numbers computed before this change counted those pixels as outside the region.
+  The per-camera tables of §9 have been rescored with the union, which lowers pixel AUROC
+  by up to 0.014 and PRO by up to 0.014, mostly on cameras 0 and 2 where
+  `broken_terminal_slot` straddles the outline. Frame, view and passage metrics did not
+  change.
 * A method that suppresses its map outside the given object mask — all four reference
   methods do, before taking the image score (§9) — scores those added positives at its
   floor. That is the honest cost of trusting the mask, and it now shows in pixel AUROC and
@@ -514,7 +515,7 @@ conditions (noisier mask edges) stress the segmentation as well as the anomaly m
 | segmenter training data | — | any frame of the split's **train** partition, with its object mask: OK only on the one-class splits, OK + NOK on the supervised ones |
 | pretrained / foundation models | allowed | allowed (SAM 2, Grounding DINO, …) — but every prompt must come from the pipeline, never from ground truth or a human |
 | temporal access | streaming | **streaming**: frame *t* may use frames ≤ *t* of its passage, never later ones |
-| "no object here" | — | required: the pipeline outputs an object-present decision for every frame, alongside its anomaly score |
+| "no object here" | — | required: the pipeline outputs an object-present decision for every frame; a frame it finds empty is not scored for anomalies, and a view or passage in which it never finds the part is anomalous |
 | pixel-metric region | ground-truth object mask | ground-truth object mask, so Phase 1 and Phase 2 pixel numbers are comparable |
 | always reported | anomaly metrics + cost | anomaly metrics + segmentation IoU per condition and camera + object-present decisions + cost |
 
@@ -538,6 +539,13 @@ Notes on the rules:
 * **"No object" is required but barely testable.** Each camera directory stores only the
   frames where the part is in view; the only empty frames are the 14 of §6, 13 of them from
   one passage. Report the decisions; do not rank on them.
+* **No object, no anomaly score.** When the segmenter finds no object, the anomaly model
+  does not run and the frame is left out of every anomaly metric — any score would describe
+  whatever the crop fell on, not the part. The only fallback is at the pooled unit: a view
+  (or, fused or joint, a passage) in which no frame was found is scored as anomalous, so a
+  part the pipeline never finds cannot pass as normal. A miss mid-passage is not patched
+  over with an earlier mask; it shows as object-present false negatives and as frames
+  missing from the frame metrics.
 * **The Phase 1 "ground truth" is itself semi-automatic** (SAM 2 + manual correction, §3),
   so Phase 1 means *given the reference mask*, not *given a perfect mask*.
 
@@ -567,6 +575,23 @@ averages inside the budget keeps up with the line); p95 is reported beside it fo
 40 frames are timed per device after 3 warm-up frames, taken from the start of the test
 stream in harness order. `scripts/results_table.py` and the results explorer's leaderboard
 show the columns.
+
+### Cost of training
+
+What training needs matters as much on a small card: a method that fits at inference may not
+fit while it trains. `scripts/measure_training_memory.py` reports, per method, split and
+camera, the peak GPU memory held by tensors (`max_memory_allocated`), the peak taken by
+PyTorch's allocator (`max_memory_reserved`, closer to "does it fit"; the CUDA context comes
+on top), and the peak host RSS, each fit in a fresh process. `train_segmenter.py` records
+the same fields under `train_memory` in `segmentation.json`.
+
+The runs are **shortened**: every training loop here has fixed tensor shapes, so the peak
+is reached at the first optimiser step and in the passes made once over the data
+(validation, EfficientAD's teacher normalisation and quantile calibration), which still run
+in full. The segmenter and SuperSimpleNet run 2 epochs, EfficientAD 200 steps, Dinomaly 50;
+PatchCore, whose peak is its memory bank and grows with the training set, runs in full
+(`conveyorad.cost.TRAINING_MEMORY_BUDGETS`). `--full` runs the real schedule, to confirm a
+shortened number.
 
 ### The constraint that shapes the splits
 
@@ -888,7 +913,11 @@ writer.close(headline=result.headline)
 * **`phase=2`** implements the §7 protocol. The predictor is handed the frame with
   `object_mask` (and the overlay drawing it) set to `None` — `conveyorad.evaluate.blind` —
   and must return `object_mask` and `object_present` in every `FramePrediction`, or the
-  harness raises. The 14 frames without an object are kept: the test set is 2 422 frames.
+  harness raises. The 14 frames without an object are handed over too: the test set is
+  2 422 frames. A frame the pipeline reports as having no object comes back with
+  `score=None` — allowed only then — and is counted in the segmentation metrics but left
+  out of every anomaly metric; a view or passage none of whose frames was scored pools to
+  `inf`, so a part the pipeline never finds ranks as anomalous.
   Pixel metrics use the **reference** object mask ∪ anomaly mask as their region, exactly as
   in Phase 1, so Phase 1 and Phase 2 pixel numbers are comparable.
 
@@ -901,8 +930,11 @@ is: with the reference masks as its segmenter (`conveyorad.segmentation.OracleSe
 a Phase 2 run reproduces the Phase 1 `result.json` exactly, for the baselines and for a real
 PatchCore pipeline alike (`tests/test_phase2.py`, `tests/test_pipeline.py`).
 
-The image-level numbers of the two phases still differ by those 14 frames, and a real
-segmenter's errors move them. Always report which phase a number comes from.
+With the oracle segmenter the frames Phase 2 leaves unscored are exactly the 14 Phase 1
+drops, so every anomaly number matches, frame count aside. On the real benchmark runs
+there is one known exception: a frame whose 6-pixel mask vanishes at model resolution is
+scored differently by Phase 1's batched path (§9, "Phase 2 — the predicted mask"). A real
+segmenter's errors move the numbers. Always report which phase a number comes from.
 
 ```python
 from conveyorad.baselines import Oracle, WithSegmenter
@@ -1126,14 +1158,15 @@ only the segmenter needs training. `Method.predict(..., object_masks=)` takes th
 masks; the preprocessing cache is bypassed for them, since a cached crop was cut around the
 reference mask. `conveyorad.methods.pipeline.Pipeline` puts a segmenter in front.
 
-**When no object is predicted**, the anomaly model still runs — the harness needs a score
-for every frame — and the pipeline reports `object_present=False`. The window is centred on
-the last mask that camera view predicted *with* the object present, and the map suppressed
-outside it: a belt carries the part in a straight line, and a dropout mid-passage is far
-likelier than the part vanishing. With no such mask yet, the window falls back to the image
-centre and the map is left unmasked. Scoring a miss as "normal" was rejected: it would turn
-every segmentation failure on a defective part into a silent pass that no metric could tell
-from a detection.
+**When no object is predicted, nothing is scored.** The anomaly model does not run, and the
+pipeline returns the segmentation with `object_present=False` and no score or map (§7).
+This replaces an earlier fallback that still ran the model — on the view's last mask, or on
+the image centre when there was none. That scored whatever the crop fell on, and each method
+turned an empty mask into a different number: PatchCore scored it exactly 0, Dinomaly and
+EfficientAD scored the unmasked centre crop. On `one_class_all_conditions` that alone moved
+PatchCore's camera_2 view AUROC by about 0.12 between the oracle and a real segmenter. A
+part never found in a whole view is still not passed: the harness scores that view as
+anomalous.
 
 **The segmentation baseline** is `conveyorad.methods.segmenter.ObjectSegmenter`: LR-ASPP on
 MobileNetV3-Large, 3.2 M parameters, one model for all three cameras, whole frame at
@@ -1154,8 +1187,8 @@ uv run python scripts/results_table.py --phase 2 --split one_class_nominal
 ```
 
 Phase 2 results go under `outputs/runs_phase2` so they never overwrite Phase 1's; anomaly
-checkpoints are read from `--checkpoints` (default `outputs/runs`). **No Phase 2 numbers
-exist yet.**
+checkpoints are read from `--checkpoints` (default `outputs/runs`). Results for the full
+per-camera grid are in "Phase 2 — the predicted mask" below.
 
 ### First results — `one_class_nominal`, Phase 1
 
@@ -1165,10 +1198,10 @@ training-free (40-70 s per camera on CPU); the other three trained on GPU. `fuse
 
 | Method | frame AUROC | pixel AUROC | PRO | view AUROC |
 |---|---:|---:|---:|---:|
-| **Dinomaly** | **0.813** | **0.942** | **0.755** | **0.955** |
-| EfficientAD | 0.745 | 0.882 | 0.622 | 0.824 |
-| PatchCore | 0.725 | 0.866 | 0.548 | 0.849 |
-| SuperSimpleNet | 0.733 | 0.804 | 0.453 | 0.753 |
+| **Dinomaly** | **0.813** | **0.932** | **0.745** | **0.955** |
+| EfficientAD | 0.745 | 0.874 | 0.616 | 0.824 |
+| PatchCore | 0.725 | 0.856 | 0.542 | 0.849 |
+| SuperSimpleNet | 0.733 | 0.796 | 0.449 | 0.753 |
 
 Mean of the three per-camera runs, `mean`-pooled (§8). **The coarse column is `view`, not
 `passage`, and that is deliberate.** A mean of three per-camera passage AUROCs averages
@@ -1204,18 +1237,18 @@ Per camera, against the oracle ceiling of §8:
 
 | Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC | passage AUROC | ceiling |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Dinomaly | camera_0 | 0.826 [0.72, 0.91] | 0.953 | 0.784 | 0.956 [0.86, 1.00] | 0.970 [0.89, 1.00] | 0.975 |
-| Dinomaly | camera_1 | 0.774 [0.63, 0.88] | 0.907 | 0.637 | 0.944 [0.83, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
-| Dinomaly | camera_2 | 0.839 [0.74, 0.91] | 0.966 | 0.844 | 0.965 [0.88, 1.00] | 0.980 [0.91, 1.00] † | 0.975 |
-| EfficientAD | camera_0 | 0.806 [0.70, 0.90] | 0.919 | 0.750 | 0.912 [0.75, 1.00] | 0.920 [0.72, 1.00] | 0.975 |
-| EfficientAD | camera_1 | 0.750 [0.63, 0.84] | 0.826 | 0.428 | 0.929 [0.78, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
-| EfficientAD | camera_2 | 0.679 [0.54, 0.81] | 0.901 | 0.688 | 0.632 [0.24, 0.97] | 0.550 [0.09, 0.94] | 0.975 |
-| PatchCore | camera_0 | 0.798 [0.70, 0.88] | 0.905 | 0.638 | 0.930 [0.80, 1.00] | 0.920 [0.76, 1.00] | 0.975 |
-| PatchCore | camera_1 | 0.776 [0.66, 0.86] | 0.813 | 0.435 | 0.984 [0.93, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
-| PatchCore | camera_2 | 0.602 [0.47, 0.72] | 0.880 | 0.570 | 0.632 [0.31, 0.92] | 0.570 [0.22, 0.92] | 0.975 |
-| SuperSimpleNet | camera_0 | 0.781 [0.66, 0.89] | 0.843 | 0.542 | 0.807 [0.53, 1.00] | 0.750 [0.42, 0.98] | 0.975 |
+| Dinomaly | camera_0 | 0.826 [0.72, 0.91] | 0.939 | 0.770 | 0.956 [0.86, 1.00] | 0.970 [0.89, 1.00] | 0.975 |
+| Dinomaly | camera_1 | 0.774 [0.63, 0.88] | 0.906 | 0.636 | 0.944 [0.83, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| Dinomaly | camera_2 | 0.839 [0.74, 0.91] | 0.952 | 0.830 | 0.965 [0.88, 1.00] | 0.980 [0.91, 1.00] † | 0.975 |
+| EfficientAD | camera_0 | 0.806 [0.70, 0.90] | 0.907 | 0.739 | 0.912 [0.75, 1.00] | 0.920 [0.72, 1.00] | 0.975 |
+| EfficientAD | camera_1 | 0.750 [0.63, 0.84] | 0.825 | 0.428 | 0.929 [0.78, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| EfficientAD | camera_2 | 0.679 [0.54, 0.81] | 0.889 | 0.680 | 0.632 [0.24, 0.97] | 0.550 [0.09, 0.94] | 0.975 |
+| PatchCore | camera_0 | 0.798 [0.70, 0.88] | 0.891 | 0.629 | 0.930 [0.80, 1.00] | 0.920 [0.76, 1.00] | 0.975 |
+| PatchCore | camera_1 | 0.776 [0.66, 0.86] | 0.812 | 0.434 | 0.984 [0.93, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| PatchCore | camera_2 | 0.602 [0.47, 0.72] | 0.867 | 0.563 | 0.632 [0.31, 0.92] | 0.570 [0.22, 0.92] | 0.975 |
+| SuperSimpleNet | camera_0 | 0.781 [0.66, 0.89] | 0.830 | 0.537 | 0.807 [0.53, 1.00] | 0.750 [0.42, 0.98] | 0.975 |
 | SuperSimpleNet | camera_1 | 0.738 [0.60, 0.86] | 0.748 | 0.353 | 0.778 [0.50, 0.98] | 0.760 [0.36, 1.00] | 0.950 |
-| SuperSimpleNet | camera_2 | 0.682 [0.55, 0.80] | 0.822 | 0.463 | 0.675 [0.36, 0.94] | 0.640 [0.27, 0.96] | 0.975 |
+| SuperSimpleNet | camera_2 | 0.682 [0.55, 0.80] | 0.810 | 0.459 | 0.675 [0.36, 0.94] | 0.640 [0.27, 0.96] | 0.975 |
 
 † Above the ceiling, and not by detecting the defect — see the §8 caveat. Under `max`
 pooling only PatchCore exceeded it; under `mean` three of the four methods do, and
@@ -1249,9 +1282,10 @@ every resample was also perfect, which is what perfect separation on 5 × 20 pai
 like. It is a statement about the unit's resolution, and about the object-novelty shortcut
 sitting in it, not about certainty.
 
-PatchCore's fused (3-camera score pooling) run: frame AUROC 0.689, pixel AUROC 0.850, PRO
-0.585, passage AUROC 0.890 (`mean`-pooled and z-scored; 0.800 under the former `max`
-default), against a fused ceiling of **1.000**. That is the only method run end to end in
+PatchCore's fused (3-camera score pooling) run: frame AUROC 0.689, passage AUROC 0.890
+(`mean`-pooled and z-scored; 0.800 under the former `max` default), against a fused ceiling
+of **1.000**. Its pixel AUROC and PRO predate the object ∪ anomaly pixel region of §6.3 and
+are not quoted; the run has to be redone to get them. That is the only method run end to end in
 `fused` protocol — but fusion for all four was swept offline from the per-frame dumps, over
 40 (frame pooler x camera rule x calibration) configurations, and the bullet below reports
 that instead. `scripts/run_benchmark.py --protocol fused` reuses the same per-camera
@@ -1324,10 +1358,10 @@ never sees a defect.
 
 | Method | frame AUROC | pixel AUROC | PRO | view AUROC |
 |---|---:|---:|---:|---:|
-| Dinomaly (mean of 3) | 0.824 | 0.943 | 0.762 | 0.961 |
-| EfficientAD (mean of 3) | 0.785 | 0.902 | 0.679 | 0.888 |
-| PatchCore (mean of 3) | 0.728 | 0.879 | 0.567 | 0.846 |
-| SuperSimpleNet (mean of 3) | 0.761 | 0.790 | 0.431 | 0.804 |
+| Dinomaly (mean of 3) | 0.824 | 0.934 | 0.752 | 0.961 |
+| EfficientAD (mean of 3) | 0.785 | 0.894 | 0.671 | 0.888 |
+| PatchCore (mean of 3) | 0.728 | 0.869 | 0.561 | 0.846 |
+| SuperSimpleNet (mean of 3) | 0.761 | 0.782 | 0.427 | 0.804 |
 
 | Method | closed_shutter | half_closed_shutter | inc_speed | nominal | with_background_objects |
 |---|---|---|---|---|---|
@@ -1338,18 +1372,18 @@ never sees a defect.
 
 | Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC | passage AUROC | ceiling |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Dinomaly | camera_0 | 0.841 [0.74, 0.92] | 0.955 | 0.797 | 0.965 [0.88, 1.00] | 0.980 [0.91, 1.00] † | 0.975 |
-| Dinomaly | camera_1 | 0.781 [0.64, 0.89] | 0.906 | 0.639 | 0.952 [0.83, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
-| Dinomaly | camera_2 | 0.849 [0.76, 0.92] | 0.968 | 0.848 | 0.965 [0.87, 1.00] | 0.990 [0.94, 1.00] † | 0.975 |
-| EfficientAD | camera_0 | 0.833 [0.73, 0.92] | 0.925 | 0.763 | 0.930 [0.78, 1.00] | 0.930 [0.75, 1.00] | 0.975 |
-| EfficientAD | camera_1 | 0.793 [0.68, 0.88] | 0.848 | 0.483 | 0.944 [0.83, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
-| EfficientAD | camera_2 | 0.728 [0.61, 0.83] | 0.934 | 0.791 | 0.789 [0.56, 0.96] | 0.710 [0.45, 0.92] | 0.975 |
-| PatchCore | camera_0 | 0.776 [0.68, 0.86] | 0.904 | 0.632 | 0.921 [0.80, 1.00] | 0.920 [0.79, 1.00] | 0.975 |
-| PatchCore | camera_1 | 0.771 [0.64, 0.86] | 0.837 | 0.464 | 0.968 [0.90, 1.00] | 0.990 [0.94, 1.00] † | 0.950 |
-| PatchCore | camera_2 | 0.638 [0.51, 0.76] | 0.896 | 0.607 | 0.649 [0.35, 0.92] | 0.580 [0.24, 0.90] | 0.975 |
-| SuperSimpleNet | camera_0 | 0.787 [0.68, 0.88] | 0.832 | 0.492 | 0.842 [0.61, 1.00] | 0.830 [0.55, 1.00] | 0.975 |
-| SuperSimpleNet | camera_1 | 0.766 [0.64, 0.87] | 0.727 | 0.304 | 0.833 [0.58, 1.00] | 0.810 [0.45, 1.00] | 0.950 |
-| SuperSimpleNet | camera_2 | 0.731 [0.62, 0.83] | 0.811 | 0.496 | 0.737 [0.47, 0.95] | 0.700 [0.38, 0.95] | 0.975 |
+| Dinomaly | camera_0 | 0.841 [0.74, 0.92] | 0.941 | 0.784 | 0.965 [0.88, 1.00] | 0.980 [0.91, 1.00] † | 0.975 |
+| Dinomaly | camera_1 | 0.781 [0.64, 0.89] | 0.906 | 0.638 | 0.952 [0.83, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| Dinomaly | camera_2 | 0.849 [0.76, 0.92] | 0.954 | 0.834 | 0.965 [0.87, 1.00] | 0.990 [0.94, 1.00] † | 0.975 |
+| EfficientAD | camera_0 | 0.833 [0.73, 0.92] | 0.912 | 0.751 | 0.930 [0.78, 1.00] | 0.930 [0.75, 1.00] | 0.975 |
+| EfficientAD | camera_1 | 0.793 [0.68, 0.88] | 0.847 | 0.483 | 0.944 [0.83, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| EfficientAD | camera_2 | 0.728 [0.61, 0.83] | 0.922 | 0.780 | 0.789 [0.56, 0.96] | 0.710 [0.45, 0.92] | 0.975 |
+| PatchCore | camera_0 | 0.776 [0.68, 0.86] | 0.891 | 0.622 | 0.921 [0.80, 1.00] | 0.920 [0.79, 1.00] | 0.975 |
+| PatchCore | camera_1 | 0.771 [0.64, 0.86] | 0.836 | 0.463 | 0.968 [0.90, 1.00] | 0.990 [0.94, 1.00] † | 0.950 |
+| PatchCore | camera_2 | 0.638 [0.51, 0.76] | 0.882 | 0.598 | 0.649 [0.35, 0.92] | 0.580 [0.24, 0.90] | 0.975 |
+| SuperSimpleNet | camera_0 | 0.787 [0.68, 0.88] | 0.821 | 0.486 | 0.842 [0.61, 1.00] | 0.830 [0.55, 1.00] | 0.975 |
+| SuperSimpleNet | camera_1 | 0.766 [0.64, 0.87] | 0.726 | 0.303 | 0.833 [0.58, 1.00] | 0.810 [0.45, 1.00] | 0.950 |
+| SuperSimpleNet | camera_2 | 0.731 [0.62, 0.83] | 0.799 | 0.492 | 0.737 [0.47, 0.95] | 0.700 [0.38, 0.95] | 0.975 |
 
 Against `one_class_nominal`, on the identical test set, view AUROC moves **EfficientAD
 +0.064, SuperSimpleNet +0.051, Dinomaly +0.006, PatchCore −0.003**. Two things are worth
@@ -1379,11 +1413,11 @@ design, which is what makes the comparison below a controlled one.
 
 | Method | frame AUROC | pixel AUROC | PRO | view AUROC |
 |---|---:|---:|---:|---:|
-| SuperSimpleNet (mean of 3) | 0.822 | 0.880 | 0.589 | 0.777 |
+| SuperSimpleNet (mean of 3) | 0.822 | 0.871 | 0.583 | 0.777 |
 
 | Method | frame AUROC | pixel AUROC | PRO | view AUROC |
 |---|---:|---:|---:|---:|
-| SuperSimpleNet (mean of 3) | 0.880 | 0.900 | 0.649 | 0.917 |
+| SuperSimpleNet (mean of 3) | 0.880 | 0.892 | 0.640 | 0.917 |
 
 Per condition, then per camera, `supervised_nominal` first:
 
@@ -1397,15 +1431,15 @@ Per condition, then per camera, `supervised_nominal` first:
 
 | Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC | passage AUROC | ceiling |
 |---|---|---:|---:|---:|---:|---:|---:|
-| SuperSimpleNet | camera_0 | 0.861 [0.74, 0.95] | 0.873 | 0.574 | 0.886 [0.67, 1.00] | 0.880 [0.61, 1.00] | 0.975 |
-| SuperSimpleNet | camera_1 | 0.805 [0.68, 0.93] | 0.857 | 0.554 | 0.698 [0.38, 1.00] | 0.890 [0.64, 1.00] | 0.950 |
-| SuperSimpleNet | camera_2 | 0.800 [0.67, 0.91] | 0.911 | 0.640 | 0.746 [0.39, 1.00] | 0.810 [0.39, 1.00] | 0.975 |
+| SuperSimpleNet | camera_0 | 0.861 [0.74, 0.95] | 0.860 | 0.567 | 0.886 [0.67, 1.00] | 0.880 [0.61, 1.00] | 0.975 |
+| SuperSimpleNet | camera_1 | 0.805 [0.68, 0.93] | 0.856 | 0.554 | 0.698 [0.38, 1.00] | 0.890 [0.64, 1.00] | 0.950 |
+| SuperSimpleNet | camera_2 | 0.800 [0.67, 0.91] | 0.899 | 0.628 | 0.746 [0.39, 1.00] | 0.810 [0.39, 1.00] | 0.975 |
 
 | Method | camera | frame AUROC | pixel AUROC | PRO | view AUROC | passage AUROC | ceiling |
 |---|---|---:|---:|---:|---:|---:|---:|
-| SuperSimpleNet | camera_0 | 0.883 [0.81, 0.95] | 0.918 | 0.687 | 0.947 [0.80, 1.00] | 1.000 [1.00, 1.00] † | 0.975 |
-| SuperSimpleNet | camera_1 | 0.858 [0.73, 0.96] | 0.844 | 0.508 | 0.865 [0.64, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
-| SuperSimpleNet | camera_2 | 0.900 [0.83, 0.95] | 0.939 | 0.753 | 0.939 [0.79, 1.00] | 1.000 [1.00, 1.00] † | 0.975 |
+| SuperSimpleNet | camera_0 | 0.883 [0.81, 0.95] | 0.906 | 0.674 | 0.947 [0.80, 1.00] | 1.000 [1.00, 1.00] † | 0.975 |
+| SuperSimpleNet | camera_1 | 0.858 [0.73, 0.96] | 0.842 | 0.508 | 0.865 [0.64, 1.00] | 1.000 [1.00, 1.00] † | 0.950 |
+| SuperSimpleNet | camera_2 | 0.900 [0.83, 0.95] | 0.927 | 0.739 | 0.939 [0.79, 1.00] | 1.000 [1.00, 1.00] † | 0.975 |
 
 * **Supervision is worth far more with the conditions than without them.** Against its
   one-class counterpart, `supervised_nominal` buys **+0.024** view AUROC and
@@ -1421,7 +1455,7 @@ Per condition, then per camera, `supervised_nominal` first:
 * **`supervised_all` exhausts the passage unit.** 1.000 on all three cameras, above every
   ceiling. There is nothing left to measure there, which makes passage AUROC useless for
   ranking supervised methods on this dataset and pushes the question down to frame and
-  pixel level — where the same run scores 0.880 and 0.900, and PRO is 0.649.
+  pixel level — where the same run scores 0.880 and 0.892, and PRO is 0.640.
 * **One number goes the wrong way**: `supervised_nominal` camera_1 view AUROC is 0.698
   against 0.778 for one-class training on the same camera. It is the only camera that
   drops, and camera_1 is the confounded one — the camera whose passage AUROC sits above its
@@ -1430,6 +1464,124 @@ Per condition, then per camera, `supervised_nominal` first:
   number rather than a worse one. Not established: the interval on it ([0.38, 1.00]) is far
   too wide to carry that, and it wants the identity control of "Object novelty versus the
   defect" below run on both splits.
+
+### Phase 2 — the predicted mask
+
+The same ten per-camera runs as above, with the object mask predicted by the LR-ASPP
+segmenter of "The Phase 1 object crop" instead of given. The anomaly checkpoints are the
+Phase 1 ones, unchanged; each split has its own segmenter, trained on that split's train
+partition (OK frames on the one-class splits, OK + NOK on the supervised ones). `fused`
+and `joint` have not been run in Phase 2. All runs follow the "no object, no anomaly score"
+rule of §7.
+
+```bash
+uv run python scripts/results_table.py --phase 2 --split one_class_nominal
+uv run python scripts/results_table.py --phase 2 --split one_class_nominal --out outputs/runs_phase2_oracle
+```
+
+**The oracle control reproduces Phase 1.** Every run was repeated with the reference masks
+fed through the same Phase 2 pipeline (`--segmenter oracle`, `outputs/runs_phase2_oracle`).
+Every oracle mask scores IoU 1.000 with no object-present error, and the frames it leaves
+unscored are exactly the 14 Phase 1 skips. On all 30 per-camera runs, view and passage
+AUROC match Phase 1 exactly, and pixel AUROC and PRO match to within 3×10<sup>-4</sup>.
+Frame AUROC matches too. So the preprocessing-cache bypass, the streaming `Pipeline` and the
+crop placement reproduce Phase 1, and the oracle → predicted gap is segmentation error. The
+gaps below are measured from the oracle, which here is the same as measuring them from
+Phase 1.
+
+View AUROC, per-camera mean, oracle → predicted:
+
+| Split | segmenter IoU | Dinomaly | EfficientAD | PatchCore | SuperSimpleNet |
+|---|---:|---:|---:|---:|---:|
+| `one_class_nominal` | 0.929 | 0.955 → **0.810** | 0.824 → 0.727 | 0.849 → 0.761 | 0.753 → 0.748 |
+| `one_class_all_conditions` | 0.973 | 0.961 → 0.955 | 0.888 → 0.888 | 0.846 → 0.837 | 0.804 → 0.784 |
+| `supervised_nominal` | 0.932 | | | | 0.777 → 0.749 |
+| `supervised_all` | 0.977 | | | | 0.917 → 0.920 |
+
+Frame AUROC moves the same way. It stays within 0.013 on both `_all` splits (PatchCore
+0.728 → 0.715 is the largest) and falls by up to 0.08 on the `_nominal` ones (Dinomaly
+0.814 → 0.733, PatchCore 0.725 → 0.657). Pixel AUROC drops by at most 0.014 and PRO by at
+most 0.022 (both EfficientAD on `one_class_nominal`), since both are scored over the same
+reference object ∪ anomaly region in both phases.
+
+Segmentation IoU against the reference mask, by condition. It is one segmenter per split,
+so every method on a split shares these numbers:
+
+| Split (segmenter data) | `closed_shutter` | `half_closed_shutter` | `inc_speed` | `nominal` | `with_background_objects` | present FP / FN |
+|---|---:|---:|---:|---:|---:|---:|
+| `one_class_nominal` (OK) | 0.970 | 0.970 | 0.975 | 0.972 | **0.633** | 13 / 4 |
+| `one_class_all_conditions` (OK) | 0.977 | 0.974 | 0.977 | 0.973 | 0.965 | 4 / 5 |
+| `supervised_nominal` (OK + NOK) | 0.975 | 0.976 | 0.979 | 0.976 | **0.626** | 13 / 3 |
+| `supervised_all` (OK + NOK) | 0.981 | 0.979 | 0.980 | 0.977 | 0.966 | 12 / 3 |
+
+And the anomaly metric on the condition that breaks it, frame AUROC per-camera mean,
+oracle → predicted:
+
+| `with_background_objects` | Dinomaly | EfficientAD | PatchCore | SuperSimpleNet |
+|---|---:|---:|---:|---:|
+| `one_class_nominal` | 0.880 → **0.521** | 0.756 → 0.528 | 0.821 → 0.545 | 0.769 → 0.598 |
+| `one_class_all_conditions` | 0.895 → 0.887 | 0.860 → 0.872 | 0.837 → 0.843 | 0.798 → 0.779 |
+| `supervised_nominal` | | | | 0.763 → 0.483 |
+| `supervised_all` | | | | 0.928 → 0.916 |
+
+On the other four conditions, 36 of the 40 per-condition frame AUROCs (method × split,
+per-camera mean) move by at most 0.02 from the oracle. The four larger moves are all
+`half_closed_shutter`, a condition with no OK passages and so no reliable number. The
+largest is PatchCore on `one_class_nominal`, 0.503 → 0.459.
+
+* **With every condition in the segmenter's training data, Phase 2 is nearly free.** On
+  `supervised_all` and `one_class_all_conditions`, view AUROC stays within 0.009 of the
+  oracle for every method except SuperSimpleNet on `one_class_all_conditions` (−0.020,
+  mostly camera_0: 0.842 → 0.798). Centring the calibrated per-camera window on a 0.97-IoU
+  mask gives a Phase 1 checkpoint effectively the input it was trained on. Single cameras
+  move further, in both directions (−0.044 to +0.027), and those moves largely cancel in
+  the mean; they sit well inside intervals ±0.1–0.3 wide. The PatchCore camera_2 loss this
+  section used to report (view 0.772 → 0.623) came from the old empty-mask fallback, which
+  inflated the oracle view. Under the current rule it is 0.649 → 0.623.
+* **Nearly the whole `_nominal` gap is one condition.** A segmenter that never saw distractors
+  loses a third of its IoU on `with_background_objects` and nothing elsewhere. The
+  anomaly score on that condition then falls to chance, for all four methods. The
+  darkness conditions do not hurt the nominal-only segmenter (0.970 on `closed_shutter`),
+  so the brightness augmentation is doing its job. Distractors are the segmentation
+  problem here, not lighting. The mechanism is presumably that distractors enter the
+  predicted mask, which shifts the crop centre and, for PatchCore, admits distractor
+  patches to the masked maximum — the failure the Phase 2 rules anticipated. That is
+  inferred from the IoU and the false object-present decisions, not yet measured frame by
+  frame — the Phase 2 per-frame dumps (`dump_predictions.py --phase 2`) now make that
+  possible.
+* **Defective training frames do not help the segmenter with distractors.** The OK + NOK
+  segmenter of `supervised_nominal` is no better on that condition (0.626) than the OK-only
+  one (0.633). What fixes it is condition coverage, not defects. So, at least for this
+  segmenter, the "one-class → supervised gap mixes in a segmenter that has seen defects"
+  caveat of §7 does not matter much. The anomaly metric follows: SuperSimpleNet loses 0.028
+  view AUROC on `supervised_nominal` and gains 0.003 on `supervised_all`.
+* **The stronger methods lose the most.** View AUROC on `one_class_nominal` falls by 0.145
+  for Dinomaly, 0.097 for EfficientAD, 0.088 for PatchCore and 0.005 for SuperSimpleNet.
+  Dinomaly still leads, but its margin over the runner-up, PatchCore, halves from 0.106 to
+  0.049, and SuperSimpleNet moves from last to third, ahead of EfficientAD. A ranking made
+  with the reference mask therefore overstates the gaps a deployed pipeline would see when
+  segmentation is weak.
+* **Cost.** The segmenter adds 3.2 M parameters. On the GPU it adds 8–16 ms per frame for
+  Dinomaly, EfficientAD and PatchCore (e.g. PatchCore 46 → 59 ms, Dinomaly 59 → 75 ms on
+  `one_class_nominal`) and 35–39 ms for SuperSimpleNet. Phase 2 timing covers only frames
+  with an object. SuperSimpleNet's `one_class_nominal` Phase 1 figure of 116 ms is an
+  outlier against its 57–59 ms on the other splits, so that split is left out of its range.
+  No pipeline met the 22 ms budget in either phase. Training the segmenter takes
+  400–540 s on the OK-only splits and 1 000–1 300 s on the OK + NOK ones.
+* **"No object" remains untestable**, as §7 predicted: 1–10 true negatives per split,
+  against 2 400+ positives.
+
+The intervals are as wide as in Phase 1 (Dinomaly's `one_class_nominal` camera_0 view
+AUROC is 0.807 [0.48, 1.00]). But the comparison is paired on identical frames and
+checkpoints. On the `_nominal` splits the drop sits in one condition with a matching
+segmentation failure, so its direction is well established even though its size is not.
+The moves on the `_all` splits have no segmentation failure behind them and are within
+noise; read them as no measurable loss.
+
+Still open: `fused` and `joint` in Phase 2; a look at the predicted masks on
+`with_background_objects`, to confirm that distractors entering the mask is how the
+segmentation error does its damage; and a per-image fix for `_mask_map`'s empty-mask
+fallback, so a Phase 1 score no longer depends on its batch.
 
 ### Looking at what failed — `app/results_explorer.py`
 

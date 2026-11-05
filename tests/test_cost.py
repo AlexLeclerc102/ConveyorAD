@@ -88,7 +88,8 @@ def test_the_timing_sample_is_the_harness_stream(stream_split):
     assert [f.image for f in sample] == [
         f.image for f in stream_frames(stream_split, "test", require_object=True)[:7]
     ]
-    # Phase 2 keeps the frames with no object and hands them over blind.
+    # Without require_object the frames with no object are kept, and blind_frames hides the
+    # mask as Phase 2 does.
     blind = timing_sample(stream_split, "test", None, 3, require_object=False, blind_frames=True)
     assert all(f.object_mask is None for f in blind)
     assert not stream_frames(stream_split, "test")[0].has_object()
@@ -123,6 +124,93 @@ def test_cost_is_measured_in_a_fresh_process_from_the_checkpoints(toy_split, tmp
     expected = sum(p.numel() for m in method.modules().values() for p in m.parameters())
     assert fields["parameters"] == expected > 0
     assert fields["latency_mean_s"] > 0 and fields["n_frames"] == 3
+
+
+def test_training_memory_is_tracked_over_the_block():
+    from conveyorad.cost import track_training_memory
+
+    with track_training_memory("cpu") as memory:
+        assert memory["device"] == "cpu" and "peak_rss_bytes" not in memory
+        torch.zeros(1024, 1024).sum()
+    assert memory["peak_rss_bytes"] > 0 and memory["seconds"] >= 0
+    assert memory["peak_gpu_allocated_bytes"] is None and memory["peak_gpu_reserved_bytes"] is None
+
+
+def test_every_budgeted_setting_exists_on_its_config():
+    """A renamed ``epochs``/``steps`` field would otherwise make the short run a TypeError."""
+    from dataclasses import fields
+
+    from conveyorad.cost import TRAINING_MEMORY_BUDGETS
+    from conveyorad.methods import get_method
+    from conveyorad.methods.segmenter import SegmenterConfig
+
+    assert set(TRAINING_MEMORY_BUDGETS) == {
+        "segmenter",
+        "patchcore",
+        "efficientad",
+        "supersimplenet",
+        "dinomaly",
+    }
+    for name, budget in TRAINING_MEMORY_BUDGETS.items():
+        config = SegmenterConfig if name == "segmenter" else get_method(name).config_class
+        assert set(budget) <= {f.name for f in fields(config)}, name
+
+
+def test_training_memory_script_measures_a_short_fit(tiny_dataset, tmp_path):
+    import measure_training_memory as script
+
+    root, splits_dir = tiny_dataset
+    base = {"root": str(root), "splits_dir": str(splits_dir), "device": "cpu"}
+    patchcore = script.measure(
+        script.Job(
+            method="patchcore",
+            split="toy",
+            camera="camera_0",
+            overrides={
+                "image_size": 64,
+                "batch_size": 4,
+                "cache_dir": None,
+                "coreset_ratio": 0.25,
+                "reweight_neighbours": 4,
+            },
+            **base,
+        )
+    )
+    assert patchcore["unit"] == "camera_0" and patchcore["train_frames"] > 0
+    assert not patchcore["shortened"] and patchcore["peak_rss_bytes"] > 0
+
+    segmenter = script.measure(
+        script.Job(
+            method="segmenter",
+            split="toy",
+            camera=None,
+            overrides={"input_width": 64, "input_height": 48, "pretrained_backbone": False},
+            **base,
+        )
+    )
+    assert segmenter["shortened"] and segmenter["budget"] == {"epochs": 2}
+    assert segmenter["unit"] == "ok+nok"
+
+    for record in (patchcore, segmenter):
+        path = tmp_path / record["method"] / record["split"] / f"{record['unit']}.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(__import__("json").dumps(record))
+    table = script.summary(tmp_path)
+    assert "| patchcore | toy | camera_0 |" in table and "| epochs=2 |" in table
+
+
+def test_the_training_memory_grid_mirrors_phase_1(tiny_dataset):
+    import measure_training_memory as script
+
+    root, splits_dir = tiny_dataset
+    base = {"root": str(root), "splits_dir": str(splits_dir)}
+    # The toy split has a defective training passage, like the supervised splits.
+    jobs = script.grid(
+        ("patchcore", "supersimplenet", "segmenter"), ["toy"], protocol="per-camera", base=base
+    )
+    assert {j.method for j in jobs} == {"supersimplenet", "segmenter"}
+    assert all(j.overrides == {"supervised": True} for j in jobs if j.method == "supersimplenet")
+    assert len(jobs) == 4
 
 
 def _cost(latency: float, device: str = "cuda") -> dict:
@@ -171,6 +259,65 @@ def test_results_table_has_the_cost_columns_and_the_budget_flag():
     assert "10.0 ms" in rows["fast"] and rows["fast"].rstrip().endswith("| yes |")
     assert rows["slow"].rstrip().endswith("| no |")
     assert "2048 MB" in rows["fast"] and "70.0 M" in rows["fast"]
+
+
+def _memory_record(method: str, unit: str, gpu_mb: int, *, shortened: bool = True) -> dict:
+    return {
+        "method": method,
+        "split": "s",
+        "unit": unit,
+        "train_frames": 10,
+        "shortened": shortened,
+        "budget": {"epochs": 2} if shortened else {},
+        "device_name": "Test GPU",
+        "peak_gpu_allocated_bytes": gpu_mb * 2**20,
+        "peak_gpu_reserved_bytes": 2 * gpu_mb * 2**20,
+        "peak_rss_bytes": 3000 * 2**20,
+        "seconds": 1.0,
+    }
+
+
+def test_results_table_reports_training_time_and_memory(tmp_path):
+    import json
+
+    import results_table
+
+    memory_root = tmp_path / "training_memory"
+    for record, name in (
+        (_memory_record("ssn", "camera_0", 100), "camera_0.json"),
+        (_memory_record("ssn", "camera_1", 300), "camera_1.json"),
+        (_memory_record("ssn", "camera_1", 350, shortened=False), "camera_1.full.json"),
+        (_memory_record("segmenter", "ok", 50), "ok.json"),
+    ):
+        path = memory_root / record["method"] / "s" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record))
+    memory = results_table.load_training_memory(memory_root, "s")
+    assert not memory["ssn"]["camera_1"]["shortened"]  # the full run wins over the short one
+
+    segmenter = tmp_path / "segmenters" / "s" / "ok" / "segmenter.pt"
+    segmenter.parent.mkdir(parents=True)
+    (segmenter.parent / "segmentation.json").write_text(json.dumps({"train_seconds": 60.0}))
+    pipeline = {"segmenter": str(segmenter)}
+    runs = {
+        "ssn": {
+            "per-camera": {
+                "camera_0": {"train_seconds": 10.0, "pipeline": pipeline},
+                "camera_1": {"train_seconds": 30.0, "pipeline": pipeline},
+            }
+        },
+        "timeonly": {"per-camera": {"camera_0": {"train_seconds": 5.0}}},
+    }
+    table = results_table.training_table(runs, "per-camera", memory)
+    rows = {line.split("|")[1].strip(): line for line in table.splitlines()[2:]}
+    assert set(rows) == {"ssn", "timeonly", "segmenter (ok)"}
+    # Time is the mean, memory the largest camera's model.
+    assert "| 20.0s | 350 MB | 700 MB | 3000 MB | full, Test GPU |" in rows["ssn"]
+    assert "| 5.0s | – | – | – | – |" in rows["timeonly"]
+    assert "| 60.0s | 50 MB | 100 MB | 3000 MB | epochs=2, Test GPU |" in rows["segmenter (ok)"]
+    # The oracle segmenter trains nothing, and a table with nothing to say is omitted.
+    oracle = {"m": {"joint": {"joint": {"pipeline": {"segmenter": "oracle"}}}}}
+    assert results_table.training_table(oracle, "joint", {}) == ""
 
 
 def test_results_table_reports_phase_2_segmentation():

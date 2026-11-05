@@ -641,5 +641,166 @@ def heatmap_for(predictions_dir: str | Path, record: dict) -> np.ndarray | None:
     return load_frame(predictions_dir, record)
 
 
+# ------------------------------------------------------------------ segmenter errors
+
+#: Where ``train_segmenter.py`` / ``dump_segmentation.py`` put per-frame segmentation dumps.
+DEFAULT_SEGMENTER_ROOTS = ("outputs/segmenters",)
+
+#: The ways a Phase 2 segmenter can be wrong about a frame, worst first. A missed object
+#: leaves the frame unscored, a phantom one scores whatever the crop lands on, and a low IoU
+#: moves the crop — which of the three it was decides what the anomaly model saw.
+SEGMENTATION_ERRORS = ("missed object", "phantom object", "low IoU")
+
+#: Fill colours of :func:`segmentation_overlay`.
+SEGMENTATION_COLOURS = {
+    "agreed": (0, 200, 120),
+    "missed": (40, 120, 255),
+    "extra": (255, 50, 50),
+}
+
+
+@dataclass
+class SegmenterDump:
+    id: str
+    directory: Path
+    split: str
+    variant: str
+    partition: str
+
+
+def discover_segmenter_dumps(roots: Iterable[str | Path]) -> list[SegmenterDump]:
+    """Every ``{split}/{variant}/frames-{partition}/segmentation.jsonl`` under ``roots``."""
+    from conveyorad.segmentation import SEGMENTATION_RECORDS_FILE
+
+    dumps = []
+    for raw in roots:
+        root = Path(raw).expanduser()
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob(f"frames-*/{SEGMENTATION_RECORDS_FILE}")):
+            directory = path.parent
+            checkpoint = directory.parent.relative_to(root).parts
+            partition = directory.name.removeprefix("frames-")
+            dumps.append(
+                SegmenterDump(
+                    id=f"{'/'.join(checkpoint)} · {partition}",
+                    directory=directory,
+                    split=checkpoint[0] if checkpoint else "?",
+                    variant="/".join(checkpoint[1:]) or "?",
+                    partition=partition,
+                )
+            )
+    return dumps
+
+
+def segmentation_frame(directory: str | Path) -> pd.DataFrame:
+    from conveyorad.segmentation import read_segmentation_records
+
+    frame = pd.DataFrame(read_segmentation_records(directory))
+    if frame.empty:
+        return frame
+    frame["iou"] = pd.to_numeric(frame["iou"], errors="coerce")
+    return frame
+
+
+def label_segmentation_errors(frame: pd.DataFrame, iou_threshold: float) -> pd.DataFrame:
+    """Add ``error``: one of :data:`SEGMENTATION_ERRORS`, or ``ok``.
+
+    An object that is both in view and predicted present is a low-IoU error below the
+    threshold. A frame with nothing in view and nothing predicted has no IoU and is ``ok``.
+    """
+    out = frame.copy()
+    in_view, present = out["object_in_view"].astype(bool), out["predicted_present"].astype(bool)
+    out["error"] = np.select(
+        [
+            in_view & ~present,
+            ~in_view & present,
+            in_view & present & (out["iou"].fillna(0) < iou_threshold),
+        ],
+        list(SEGMENTATION_ERRORS),
+        default="ok",
+    )
+    return out
+
+
+def segmentation_errors(frame: pd.DataFrame, kinds: Sequence[str]) -> pd.DataFrame:
+    """The error frames of ``kinds``, worst first: by kind, then by IoU."""
+    errors = frame[frame["error"].isin(kinds)].copy()
+    errors["_rank"] = errors["error"].map({k: i for i, k in enumerate(SEGMENTATION_ERRORS)})
+    return errors.sort_values(["_rank", "iou"], na_position="first").drop(columns="_rank")
+
+
+def passage_error_table(frame: pd.DataFrame) -> pd.DataFrame:
+    """One row per passage: error frames per camera and the worst IoU, most errors first."""
+    if frame.empty:
+        return pd.DataFrame()
+    errors = frame.assign(is_error=frame["error"] != "ok")
+    counts = errors.pivot_table(
+        index="passage", columns="camera", values="is_error", aggfunc="sum", fill_value=0
+    )
+    counts.columns = [f"errors {c}" for c in counts.columns]
+    summary = errors.groupby("passage").agg(
+        condition=("condition", "first"),
+        label=("passage_label", "first"),
+        frames=("id", "size"),
+        errors=("is_error", "sum"),
+        worst_iou=("iou", "min"),
+    )
+    table = summary.join(counts).reset_index()
+    return table.sort_values(["errors", "worst_iou"], ascending=[False, True])
+
+
+def segmentation_overlay(
+    image_path: str | Path,
+    predicted_path: str | Path | None,
+    reference_path: str | Path | None,
+    *,
+    alpha: float = 0.5,
+    width: int = 520,
+    crop: bool = False,
+) -> Image.Image:
+    """One frame with the predicted mask compared, pixel by pixel, to the reference.
+
+    Green where both agree, blue where the reference has the part and the prediction does
+    not (missed), red where the prediction claims pixels the reference does not (extra).
+    ``crop`` zooms on both masks together, so a phantom object far from the part stays in
+    the picture.
+    """
+    with Image.open(image_path) as image:
+        # DCT-scaled decode: three 4.5 Mpx JPEGs per slider step is otherwise slow.
+        target = width * (4 if crop else 1)
+        image.draft("RGB", (target, max(1, round(image.height * target / image.width))))
+        image = image.convert("RGB")
+        canvas = np.asarray(image).astype(np.float32)
+    height, width_px = canvas.shape[:2]
+
+    def load(path) -> np.ndarray:
+        if path is None or not Path(path).exists():
+            return np.zeros((height, width_px), dtype=bool)
+        with Image.open(path) as mask:
+            arr = np.asarray(mask.convert("L").resize((width_px, height), Image.NEAREST)) > 0
+        return arr
+
+    predicted, reference = load(predicted_path), load(reference_path)
+    colours = SEGMENTATION_COLOURS
+    for region, colour in (
+        (predicted & reference, colours["agreed"]),
+        (reference & ~predicted, colours["missed"]),
+        (predicted & ~reference, colours["extra"]),
+    ):
+        if region.any():
+            canvas[region] = canvas[region] * (1 - alpha) + np.array(colour, np.float32) * alpha
+    outline = mask_outline(reference, width=max(1, height // 500))
+    canvas[outline] = (255.0, 255.0, 255.0)
+
+    out = Image.fromarray(canvas.clip(0, 255).astype(np.uint8))
+    box = bbox_of(predicted | reference, pad=0.3) if crop else None
+    if box is not None:
+        out = out.crop(box)
+    if out.width != width:
+        out = out.resize((width, max(1, round(out.height * width / out.width))))
+    return out
+
+
 def dump_meta(predictions_dir: str | Path) -> dict:
     return read_meta(predictions_dir)
