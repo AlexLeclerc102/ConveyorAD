@@ -197,7 +197,8 @@ Two display bugs worth remembering, because both made the picture lie:
   every frame. The renderer now paints everything outside the object mask flat, which is
   also the region every statistic already ignores.
 
-On the branch: `top1_video.py` shows *only* the top 1% of map pixels, the set Dinomaly's
+An exploratory probe, kept out of the main branch (`experiments/localisation-probes`,
+not part of the release), shows *only* the top 1% of map pixels, the set Dinomaly's
 score averages — about 41 of 4068 object pixels.
 
 ## 9. The terminal slot is inside the top 1 % and worth nothing there — POSITIVE, and it replaces open question 1
