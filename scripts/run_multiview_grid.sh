@@ -10,12 +10,19 @@
 #   fused  — the three existing per-camera models, scores pooled across cameras. No training.
 #   joint  — one model fitted on all three cameras' training frames. Trains.
 #
+#   object-top1 — each of per-camera, fused and joint again with `--frame-score object-top1`
+#   (frame score = top 1 % of the map inside the object; src/conveyorad/frame_score.py).
+#   Inference only: checkpoints are shared, results go to <protocol>-object-top1/. The
+#   default per-camera results already exist, so per-camera runs here in object-top1 only.
+#   Skip the whole set with FRAME_SCORES=method.
+#
 # Phase 2 runs twice per cell: on the split's trained segmenter, and on `oracle` (the
 # reference masks through the same pipeline), which attributes the Phase 1 -> 2 gap.
 set -u
 cd "$(dirname "$0")/.."
 
 DEVICE="${DEVICE:-cuda}"
+read -r -a FRAME_SCORES <<< "${FRAME_SCORES:-method object-top1}"
 
 RUNS=(
   "patchcore one_class_nominal"
@@ -47,18 +54,23 @@ run() {
 }
 
 for phase in 1 2; do
-  for protocol in fused joint; do
+  for protocol in per-camera fused joint; do
     for entry in "${RUNS[@]}"; do
       # shellcheck disable=SC2086
       set -- $entry
       method=$1; split=$2; shift 2
-      common=(--method "$method" --split "$split" --protocol "$protocol" "$@")
-      if [ "$phase" -eq 1 ]; then
-        run "${common[@]}"
-      else
-        run "${common[@]}" --phase 2 --segmenter "$(segmenter_for "$split")"
-        run "${common[@]}" --phase 2 --segmenter oracle --out outputs/runs_phase2_oracle
-      fi
+      # default score first: for joint it trains the model the object-top1 pass reuses
+      for score in "${FRAME_SCORES[@]}"; do
+        [ "$protocol" = per-camera ] && [ "$score" = method ] && continue
+        common=(--method "$method" --split "$split" --protocol "$protocol"
+                --frame-score "$score" "$@")
+        if [ "$phase" -eq 1 ]; then
+          run "${common[@]}"
+        else
+          run "${common[@]}" --phase 2 --segmenter "$(segmenter_for "$split")"
+          run "${common[@]}" --phase 2 --segmenter oracle --out outputs/runs_phase2_oracle
+        fi
+      done
     done
   done
 done
