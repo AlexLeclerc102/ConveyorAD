@@ -7,21 +7,22 @@ to predict *the autoencoder's* output — so the combined score separates "the s
 match the teacher here" (local, structural) from "the autoencoder and the student disagree"
 (global, logical).
 
-Reimplemented from the paper and from ``~/buawei/EfficientAD``; ``tests/test_methods_parity.py``
-checks module by module that it matches tensor for tensor.
+Reimplemented from the paper and from the unofficial reference implementation
+(`nelson1425/EfficientAD <https://github.com/nelson1425/EfficientAD>`_, Apache-2.0);
+``tests/test_methods_parity.py`` checks module by module that it matches tensor for tensor.
 
 **Teacher weights.** The PDN teachers are distilled from a WideResNet-101-2 over 60 000
 ImageNet iterations. That is not reproducible here (and would dominate this project's
 compute), so the architecture is ours and the published ``teacher_small.pth`` /
 ``teacher_medium.pth`` state dicts are loaded into it — weights, not code, and they map onto
-these modules one to one. :mod:`scripts.pretrain_teacher` reimplements the distillation for
-anyone who wants to redo it.
+these modules one to one. They ship in that repository's ``models/`` directory; put them in
+``outputs/weights/efficientad/``, or clone the repository under the reference root
+(:func:`conveyorad.index.default_reference_root`), or pass ``--set teacher_weights=...``.
 """
 
 from __future__ import annotations
 
 import itertools
-import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,14 +32,13 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from conveyorad.index import Frame
+from conveyorad.index import Frame, default_reference_root
 from conveyorad.methods import register
 from conveyorad.methods.base import Method, MethodConfig
 from conveyorad.methods.data import normalize
 
-#: Where the reference checkouts live. They are not in the same place on every machine,
-#: so ``CONVEYORAD_REFERENCE_ROOT`` relocates them without touching the code.
-REFERENCE_ROOT = Path(os.environ.get("CONVEYORAD_REFERENCE_ROOT", "~/buawei")).expanduser()
+#: Where the reference checkouts live (``CONVEYORAD_REFERENCE_ROOT``, else next to this repo).
+REFERENCE_ROOT = default_reference_root()
 
 #: Where the published teacher state dicts are looked for, in order.
 TEACHER_SEARCH_PATHS = (
@@ -196,8 +196,10 @@ def find_teacher_weights(model_size: str, explicit: str | None = None) -> Path:
             return candidate
     raise FileNotFoundError(
         f"no {name} under {[str(d) for d in TEACHER_SEARCH_PATHS]}. The PDN teacher is "
-        "distilled from ImageNet over 60k iterations; use the published weights (see this "
-        "module's docstring) or run scripts/pretrain_teacher.py."
+        "distilled from ImageNet over 60k iterations, which this repository does not redo: "
+        "download the published teacher_small.pth / teacher_medium.pth from "
+        "https://github.com/nelson1425/EfficientAD/tree/main/models into "
+        "outputs/weights/efficientad/."
     )
 
 

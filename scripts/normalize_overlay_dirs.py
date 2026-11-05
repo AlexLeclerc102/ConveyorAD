@@ -10,8 +10,8 @@ the directory holds one render per frame before renaming.
 
 Usage::
 
-    uv run python scripts/normalize_overlay_dirs.py --root ~/work/conveyorad_data
-    uv run python scripts/normalize_overlay_dirs.py --root ~/work/conveyorad_data --apply
+    uv run python scripts/normalize_overlay_dirs.py --root data
+    uv run python scripts/normalize_overlay_dirs.py --root data --apply
 """
 
 from __future__ import annotations

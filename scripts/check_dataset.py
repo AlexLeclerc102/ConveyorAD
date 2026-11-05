@@ -5,7 +5,7 @@ repair script to confirm the issue is gone.
 
 Usage::
 
-    uv run python scripts/check_dataset.py --root ~/work/conveyorad_data
+    uv run python scripts/check_dataset.py --root data
 """
 
 from __future__ import annotations

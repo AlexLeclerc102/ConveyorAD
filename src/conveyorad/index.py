@@ -17,23 +17,35 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-#: Fallback dataset location, used when ``CONVEYORAD_ROOT`` is unset.
-FALLBACK_DATA_ROOT = "~/work/conveyorad_data"
+#: The repository checkout this module belongs to (``src/conveyorad/index.py`` -> ``.``).
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: Fallback dataset location, used when ``CONVEYORAD_ROOT`` is unset: ``data/`` at the
+#: root of the checkout (ignored by git; a symlink to the dataset works).
+FALLBACK_DATA_ROOT = REPO_ROOT / "data"
 
 
 def default_data_root() -> Path:
     """Where the dataset lives: ``CONVEYORAD_ROOT`` if set, else :data:`FALLBACK_DATA_ROOT`.
 
     Every script's ``--root`` default and both Streamlit apps resolve through here, so the
-    dataset can move without a sweep through fifteen files — it already moved once, from
-    ``~/buawei``, and every default in the repository was left pointing at a path that no
-    longer existed.
+    dataset can move without a sweep through fifteen files.
 
     A **function**, not a module constant: a constant freezes the environment as it was at
     first import, which silently ignores a ``CONVEYORAD_ROOT`` set afterwards — including
     by a test, and including by anything that imports this module before configuring itself.
     """
     return Path(os.environ.get("CONVEYORAD_ROOT", FALLBACK_DATA_ROOT)).expanduser()
+
+
+def default_reference_root() -> Path:
+    """Where the reference repositories (Dinomaly, EfficientAD, SuperSimpleNet) are checked out.
+
+    ``CONVEYORAD_REFERENCE_ROOT`` if set, else the directory that contains this checkout, so
+    cloning them next to ``conveyorad/`` needs no configuration. Only the parity tests, the
+    MVTec parity script and the EfficientAD teacher-weight lookup read it.
+    """
+    return Path(os.environ.get("CONVEYORAD_REFERENCE_ROOT", REPO_ROOT.parent)).expanduser()
 
 
 CAMERAS = ("camera_0", "camera_1", "camera_2")

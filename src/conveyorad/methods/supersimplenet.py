@@ -6,7 +6,8 @@ to tell perturbed features from clean ones. Because the supervision is a mask, t
 model trains unsupervised (synthetic anomalies only) or supervised (real defect masks as
 well) — which makes it the one method here that can use the ``supervised_*`` splits.
 
-Reimplemented from the paper and from ``~/buawei/SuperSimpleNet``. One deliberate
+Reimplemented from the paper and from the authors' code
+(`blaz-r/SuperSimpleNet <https://github.com/blaz-r/SuperSimpleNet>`_, MIT). One deliberate
 deviation, in :meth:`SuperSimpleNet._forward`: the reference min-max normalises anomaly maps
 and scores across the whole test set before computing metrics. That uses test-set
 statistics, so it has no place in a benchmark reference implementation. Every headline

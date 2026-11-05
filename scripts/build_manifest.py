@@ -6,7 +6,7 @@ are opt-in via ``--with-pixels``.
 
 Usage::
 
-    uv run python scripts/build_manifest.py --root ~/work/conveyorad_data \
+    uv run python scripts/build_manifest.py --root data \
         --out manifest.json --with-pixels
 """
 

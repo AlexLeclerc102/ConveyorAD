@@ -7,8 +7,8 @@ safe to re-run.
 
 Usage::
 
-    uv run python scripts/fix_anomaly_types.py --root ~/work/conveyorad_data
-    uv run python scripts/fix_anomaly_types.py --root ~/work/conveyorad_data --apply
+    uv run python scripts/fix_anomaly_types.py --root data
+    uv run python scripts/fix_anomaly_types.py --root data --apply
 """
 
 from __future__ import annotations

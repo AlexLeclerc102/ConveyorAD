@@ -272,8 +272,8 @@ git clone <repo-url> conveyorad && cd conveyorad
 uv sync --extra viz
 
 # Point at the dataset. Every script and both apps read this; the built-in fallback is
-# ~/work/conveyorad_data, and `--root` overrides it per command.
-export CONVEYORAD_ROOT=~/work/conveyorad_data
+# data/ at the root of the checkout (a symlink works), and `--root` overrides it per command.
+export CONVEYORAD_ROOT=/path/to/conveyorad_data
 
 # Build a frame-level manifest
 uv run python scripts/build_manifest.py --out manifest.json
@@ -306,7 +306,7 @@ Programmatic access:
 ```python
 from conveyorad import index_dataset
 
-passages = index_dataset("~/work/conveyorad_data")
+passages = index_dataset("data")
 p = passages[0]
 print(p.key, p.label, p.part_id, p.n_frames, p.anomaly_type_ids())
 
@@ -1080,7 +1080,9 @@ and autoencoder forwards and every EfficientAD loss term; SuperSimpleNet's Perli
 generator, focal loss, truncated L1 and mask downsampling; Dinomaly's linear attention,
 noisy bottleneck, decoder block, full `ViTill` forward, and the hard-mining loss **and its
 backward hook**. It needs no dataset and no training, and skips itself when the reference
-repositories are not checked out. PatchCore has no reference implementation to compare
+repositories are not checked out. They are looked for under `$CONVEYORAD_REFERENCE_ROOT`,
+which defaults to the directory containing this checkout, so cloning them next to
+`conveyorad/` is enough. PatchCore has no reference implementation to compare
 against, so `tests/test_patchcore.py` checks its greedy coreset and k-NN against
 brute-force definitions instead.
 
@@ -1877,15 +1879,34 @@ uv run python scripts/mvtec_parity.py --method dinomaly --mvtec-root <path> \
 
 ## 10. Citation
 
+If you use ConveyorAD, please cite it. GitHub reads [`CITATION.cff`](CITATION.cff) and shows a
+"Cite this repository" button; the same entry in BibTeX:
+
 ```bibtex
 @misc{conveyorad2026,
   title  = {ConveyorAD: Multi-View Video Anomaly Detection on a Conveyor Belt},
-  author = {TODO},
+  author = {Leclerc, Alexandre},
   year   = {2026},
-  note   = {TODO}
+  url    = {https://github.com/AlexLeclerc102/conveyorad}
 }
 ```
 
-## 11. License
+## 11. License and acknowledgements
 
-TODO — dataset and code licensing to be confirmed before release.
+The code is released under the [Apache License 2.0](LICENSE). Third-party credits are in
+[`NOTICE`](NOTICE).
+
+The reference methods of §9 are reimplementations, checked against their authors' code.
+No file is copied from those repositories, but they are followed closely, and are credited
+here with their licences:
+
+| Method | Paper | Reference code | Licence |
+|---|---|---|---|
+| PatchCore | Roth et al., *Towards Total Recall in Industrial Anomaly Detection*, CVPR 2022 | — (written from the paper) | — |
+| EfficientAD | Batzner et al., *EfficientAD: Accurate Visual Anomaly Detection at Millisecond-Level Latencies*, WACV 2024 | [nelson1425/EfficientAD](https://github.com/nelson1425/EfficientAD) (unofficial) | Apache-2.0 |
+| SuperSimpleNet | Rolih et al., *SuperSimpleNet: Unifying Unsupervised and Supervised Learning for Fast and Reliable Surface Defect Detection*, ICPR 2024 | [blaz-r/SuperSimpleNet](https://github.com/blaz-r/SuperSimpleNet) | MIT |
+| Dinomaly | Guo et al., *Dinomaly: The Less Is More Philosophy in Multi-Class Unsupervised Anomaly Detection*, CVPR 2025 | [guojiajeremy/Dinomaly](https://github.com/guojiajeremy/Dinomaly) | Apache-2.0 |
+
+Pretrained weights are downloaded at use time and are not redistributed: EfficientAD's PDN
+teachers from the nelson1425 repository, WideResNet-50-2 from torchvision, and DINOv2
+ViT-B/14 from timm, each under its own licence.

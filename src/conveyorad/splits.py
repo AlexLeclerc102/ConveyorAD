@@ -5,7 +5,7 @@ test set, so results across supervision regimes are directly comparable. See REA
 
     from conveyorad.splits import load_split
 
-    split = load_split("one_class_nominal", root="~/work/conveyorad_data")
+    split = load_split("one_class_nominal", root="data")
     for frame, label in split.frames("train"):
         ...
 """

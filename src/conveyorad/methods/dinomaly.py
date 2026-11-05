@@ -13,11 +13,12 @@ residual vanishes:
   feature map instead of per token;
 * **hard mining**, which down-weights the gradient of points the decoder already fits.
 
-Reimplemented from the paper and from ``~/buawei/Dinomaly``. The encoder comes from timm,
-which serves the same Facebook checkpoint the reference downloads by URL — a backbone, not
-the method. ``tests/test_methods_parity.py`` pins the token layout against the reference's
-own ``prepare_tokens``, because a mismatch there would be silent and would wreck everything
-downstream.
+Reimplemented from the paper and from the authors' code
+(`guojiajeremy/Dinomaly <https://github.com/guojiajeremy/Dinomaly>`_, Apache-2.0).
+The encoder comes from timm, which serves the same Facebook checkpoint the reference
+downloads by URL — a backbone, not the method. ``tests/test_methods_parity.py`` pins the
+token layout against the reference's own ``prepare_tokens``, because a mismatch there would
+be silent and would wreck everything downstream.
 """
 
 from __future__ import annotations

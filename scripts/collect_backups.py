@@ -7,8 +7,8 @@ layout, so the move is reversible and nothing is destroyed.
 
 Usage::
 
-    uv run python scripts/collect_backups.py --root ~/work/conveyorad_data
-    uv run python scripts/collect_backups.py --root ~/work/conveyorad_data --apply
+    uv run python scripts/collect_backups.py --root data
+    uv run python scripts/collect_backups.py --root data --apply
 """
 
 from __future__ import annotations

@@ -19,8 +19,8 @@ is empty before touching anything, and refuses to run otherwise.
 
 Usage::
 
-    uv run python scripts/relabel_part8_dots.py --root ~/work/conveyorad_data
-    uv run python scripts/relabel_part8_dots.py --root ~/work/conveyorad_data --apply
+    uv run python scripts/relabel_part8_dots.py --root data
+    uv run python scripts/relabel_part8_dots.py --root data --apply
 """
 
 from __future__ import annotations

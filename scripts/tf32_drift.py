@@ -49,7 +49,7 @@ def score_alone_and_batched(method, frames) -> tuple[list[float], list[float]]:
 
 
 def main() -> int:
-    split = load_split("one_class_nominal", root="~/work/conveyorad_data")
+    split = load_split("one_class_nominal", root="data")
     frames = [f for f, _ in split.frames("test", require_object=True)][:N_FRAMES]
 
     print(f"{'method':<16} {'TF32 off (baseline)':>20} {'TF32 on':>20}")

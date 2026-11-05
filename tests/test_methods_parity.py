@@ -2,7 +2,8 @@
 
 Phase 4 reimplements Dinomaly, SuperSimpleNet and EfficientAD rather than vendoring them,
 which is only defensible if the reimplementation is checked. These tests load the reference
-modules straight out of ``~/buawei/{Dinomaly,SuperSimpleNet,EfficientAD}`` by path, build
+modules straight out of ``{Dinomaly,SuperSimpleNet,EfficientAD}`` checkouts under the
+reference root (:func:`conveyorad.index.default_reference_root`) by path, build
 both versions of a component, copy the parameters across, push the same seeded tensor
 through both, and require the outputs to match. No dataset and no training, so the whole
 file runs in seconds on a CPU.
@@ -14,17 +15,17 @@ green on a machine that only has this repo.
 from __future__ import annotations
 
 import importlib.util
-import os
 import sys
-from pathlib import Path
 
 import pytest
+
+from conveyorad.index import default_reference_root
 
 torch = pytest.importorskip("torch")
 
 pytestmark = pytest.mark.parity
 
-REFERENCE_ROOT = Path(os.environ.get("CONVEYORAD_REFERENCE_ROOT", "~/buawei")).expanduser()
+REFERENCE_ROOT = default_reference_root()
 TOLERANCE = {"rtol": 1e-5, "atol": 1e-6}
 
 

@@ -16,7 +16,7 @@ the same files.
 
 Usage::
 
-    uv run python scripts/build_splits.py --root ~/work/conveyorad_data
+    uv run python scripts/build_splits.py --root data
 """
 
 from __future__ import annotations

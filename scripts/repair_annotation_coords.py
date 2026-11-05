@@ -8,7 +8,7 @@ metadata when the alignment holds.
 
 Usage::
 
-    uv run python scripts/repair_annotation_coords.py --root ~/work/conveyorad_data
+    uv run python scripts/repair_annotation_coords.py --root data
     uv run python scripts/repair_annotation_coords.py --root ... --apply
 """
 

@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use ConveyorAD, please cite it as below."
+title: "ConveyorAD: Multi-View Video Anomaly Detection on a Conveyor Belt"
+type: software
+authors:
+  - family-names: Leclerc
+    given-names: Alexandre
+    email: alexandre.leclerc102@pm.me
+repository-code: "https://github.com/AlexLeclerc102/conveyorad"
+license: Apache-2.0
+version: 0.1.0
+keywords:
+  - anomaly detection
+  - industrial inspection
+  - multi-view
+  - video
+  - benchmark
+  - dataset

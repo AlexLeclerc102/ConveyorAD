@@ -8,7 +8,7 @@ Overlapping instances resolve to the lowest type id, so the output is determinis
 
 Usage::
 
-    uv run python scripts/rasterize_typed_masks.py --root ~/work/conveyorad_data --apply
+    uv run python scripts/rasterize_typed_masks.py --root data --apply
 """
 
 from __future__ import annotations

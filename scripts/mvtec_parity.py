@@ -7,10 +7,11 @@
 tensor; that catches a wrong layer or a wrong constant, but not a wrong *training* setup —
 a schedule stepped per epoch instead of per iteration produces correct tensors and a bad
 model. This closes that gap by training on MVTec categories and comparing image AUROC to
-the numbers the authors published, which are already on disk:
+the numbers the authors published, read from the reference checkouts
+(:func:`conveyorad.index.default_reference_root`):
 
-* ``~/buawei/EfficientAD/results/mvtec_ad_small.json``
-* ``~/buawei/SuperSimpleNet/paper_results/{icpr,jims}/results_avg_std.json``
+* ``EfficientAD/results/mvtec_ad_small.json``
+* ``SuperSimpleNet/paper_results/{icpr,jims}/results_avg_std.json``
 * Dinomaly: 99.6 mean image AUROC on MVTec (its README's multi-class table)
 
 Needs MVTec AD downloaded (~5 GB) and, realistically, a GPU. Everything runs at Phase 2 —
@@ -31,11 +32,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import Frame
+from conveyorad.index import Frame, default_reference_root
 from conveyorad.methods import available_methods, get_method
 from conveyorad.metrics import PixelAccumulator, average_precision, roc_auc
 
-REFERENCE_ROOT = Path("~/buawei").expanduser()
+REFERENCE_ROOT = default_reference_root()
 
 #: Published mean image AUROC on MVTec AD, for the headline comparison.
 PUBLISHED_MEAN = {
