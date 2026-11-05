@@ -1893,8 +1893,11 @@ If you use ConveyorAD, please cite it. GitHub reads [`CITATION.cff`](CITATION.cf
 
 ## 11. License and acknowledgements
 
-The code is released under the [Apache License 2.0](LICENSE). Third-party credits are in
-[`NOTICE`](NOTICE).
+* **Code** — everything in this repository — is released under the
+  [Apache License 2.0](LICENSE). Third-party credits are in [`NOTICE`](NOTICE).
+* **Dataset** — the images, masks and annotations — is released under
+  [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/)
+  (CC-BY-4.0): reuse, modify and redistribute it for any purpose, citing ConveyorAD (§10).
 
 The reference methods of §9 are reimplementations, checked against their authors' code.
 No file is copied from those repositories, but they are followed closely, and are credited
