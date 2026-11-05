@@ -308,7 +308,7 @@ class EvalResult:
     #: checkpoint(s) behind this result. A single float for one model (``joint``, or one
     #: camera of ``per-camera``); a ``{camera: seconds}`` dict for ``fused``, which trains
     #: three. ``None`` if not measured (e.g. training-free methods, or an older run).
-    train_seconds: float | dict[str, float] | None = None
+    train_seconds: float | dict[str, float | None] | None = None
     #: Legacy: mean seconds of ``Method.predict`` per frame by device, from runs written
     #: before :attr:`cost` existed. It excluded JPEG decode (the preprocessing cache served
     #: the input), so it is not comparable with ``cost``'s latency. No longer written.
@@ -390,7 +390,11 @@ class EvalResult:
         ]
         if self.train_seconds is not None or self.inference_seconds_per_frame:
             if isinstance(self.train_seconds, dict):
-                train_str = ", ".join(f"{c} {t:.1f}s" for c, t in self.train_seconds.items())
+                # A checkpoint written before training time was recorded loads with None.
+                train_str = ", ".join(
+                    f"{c} {t:.1f}s" if t is not None else f"{c} –"
+                    for c, t in self.train_seconds.items()
+                )
             elif self.train_seconds is not None:
                 train_str = f"{self.train_seconds:.1f}s"
             else:

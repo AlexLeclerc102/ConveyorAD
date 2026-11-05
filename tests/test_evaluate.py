@@ -210,6 +210,15 @@ def test_reports_and_serialisation(toy_split):
     assert payload["phase"] == 1
 
 
+def test_report_tolerates_a_camera_without_training_time(toy_split):
+    # ``fused`` reloads three per-camera checkpoints; one written before training time was
+    # recorded comes back with None, and the report must still render.
+    result = evaluate(toy_split, Oracle(), phase=1, progress=False)
+    result.train_seconds = {"camera_0": 12.0, "camera_1": None, "camera_2": None}
+    markdown = result.to_markdown()
+    assert "camera_0 12.0s" in markdown and "camera_1 –" in markdown
+
+
 def test_rejects_bad_arguments(toy_split):
     with pytest.raises(ValueError, match="pooling"):
         evaluate(toy_split, Chance(), pooling="median", progress=False)
