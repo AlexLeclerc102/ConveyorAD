@@ -245,3 +245,21 @@ def test_exclude_unseen_defects_only_touches_the_frame_and_pixel_units(toy_split
         assert dropped.passage[pooling]["all"].as_dict() == kept.passage[pooling]["all"].as_dict()
         assert dropped.view[pooling]["all"].as_dict() == kept.view[pooling]["all"].as_dict()
     assert dropped.as_dict()["exclude_unseen_defects"] is True
+
+
+def test_unit_scores_are_serialised_for_every_pooler(toy_split):
+    import json
+
+    from conveyorad.evaluate import POOLERS
+
+    result = evaluate(toy_split, Oracle(), phase=1, progress=False)
+    payload = json.loads(result.to_json())
+    scores = payload["unit_scores"]
+    for unit in ("view", "passage"):
+        assert set(scores[unit]) == set(POOLERS)
+    passages = scores["passage"][result.pooling]
+    assert set(passages) == {p.key for p in toy_split.passages("test")}
+    # the labels stored with the scores are the ones the unit's AUROC was computed from
+    labels = [lab for _, lab in passages.values()]
+    assert sum(labels) == result.passage[result.pooling]["all"].n_anomalous
+    assert all("|" in k for k in scores["view"][result.pooling])

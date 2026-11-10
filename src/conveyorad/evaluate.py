@@ -320,6 +320,12 @@ class EvalResult:
     #: Phase 2 provenance written by ``run_benchmark.py``: which segmenter and which anomaly
     #: checkpoints the pipeline was assembled from. Omitted from ``result.json`` when empty.
     pipeline: dict = field(default_factory=dict)
+    #: The pooled score and label of every view and passage, ``{unit: {pooler: {key:
+    #: [score, label]}}}``; a view's key is ``"{passage key}|{camera}"``. Kept so that
+    #: results from different models can be combined after the fact without rescoring —
+    #: ``scripts/cv_summary.py`` needs them to pair each fold's OK passages with the NOK
+    #: passages *that fold's* model scored. A few hundred numbers; empty on older runs.
+    unit_scores: dict = field(default_factory=dict)
 
     # -- convenience ------------------------------------------------------------
 
@@ -361,6 +367,8 @@ class EvalResult:
         }
         if self.pipeline:
             doc["pipeline"] = self.pipeline
+        if self.unit_scores:
+            doc["unit_scores"] = self.unit_scores
         if self.segmentation:
             doc["segmentation"] = {k: v.as_dict() for k, v in self.segmentation.items()}
             doc["segmentation_by_condition"] = {
@@ -843,6 +851,10 @@ def evaluate(
 
     # Read the running pools out in the split's view order, so every group lists its units
     # in the same order whatever order the frames arrived in.
+    unit_scores: dict[str, dict[str, dict[str, list]]] = {
+        "view": {p: {} for p in POOLERS},
+        "passage": {p: {} for p in POOLERS},
+    }
     view_groups: dict[str, _Group] = {p: _Group() for p in POOLERS}
     view_by_condition: dict[str, dict[str, _Group]] = {p: defaultdict(_Group) for p in POOLERS}
     for (passage_key, camera_id), view_label in view_labels.items():
@@ -854,6 +866,7 @@ def evaluate(
             pooled = _pooled(pool, name)
             view_groups[name].add(pooled, view_label, passage_key)
             view_by_condition[name][condition].add(pooled, view_label, passage_key)
+            unit_scores["view"][name][f"{passage_key}|{camera_id}"] = [pooled, int(view_label)]
 
     passage_groups: dict[str, _Group] = {p: _Group() for p in POOLERS}
     passage_by_condition: dict[str, dict[str, _Group]] = {p: defaultdict(_Group) for p in POOLERS}
@@ -863,6 +876,7 @@ def evaluate(
             pooled = _pooled(pool, name)
             passage_groups[name].add(pooled, label, key)
             passage_by_condition[name][condition].add(pooled, label, key)
+            unit_scores["passage"][name][key] = [pooled, int(label)]
 
     def evaluable(groups: dict[str, _Group]) -> dict[str, UnitMetrics]:
         return {k: g.compute() for k, g in sorted(groups.items())}
@@ -886,6 +900,7 @@ def evaluate(
             name: {"all": g.compute(), **evaluable(passage_by_condition[name])}
             for name, g in passage_groups.items()
         },
+        unit_scores=unit_scores,
     )
 
     if per_defect_class and negatives:
