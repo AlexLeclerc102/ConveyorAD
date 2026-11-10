@@ -11,6 +11,7 @@ from conveyorad.metrics import (
     average_precision,
     bootstrap_auroc_ci,
     connected_components,
+    fold_pooled_auroc,
     roc_auc,
 )
 
@@ -237,3 +238,59 @@ def test_clustering_widens_the_interval():
 def test_bootstrap_returns_none_when_auroc_does():
     assert bootstrap_auroc_ci([0.1, 0.2, 0.3], [1, 1, 1], n=100) is None
     assert bootstrap_auroc_ci([0.1, 0.2], [0, 1], n=0) is None
+
+
+# -- cross-validation folds ------------------------------------------------------------
+
+
+def _fold(**units):
+    """``key=(score, label)`` -> the ``{key: (score, label, cluster)}`` the metric takes."""
+    return {k: (s, lab, k) for k, (s, lab) in units.items()}
+
+
+def test_fold_pooled_auroc_with_one_fold_is_roc_auc():
+    rng = np.random.default_rng(3)
+    scores, labels = rng.normal(size=30), rng.integers(0, 2, 30)
+    fold = {
+        f"u{i}": (float(s), int(lab), f"u{i}")
+        for i, (s, lab) in enumerate(zip(scores, labels, strict=True))
+    }
+    out = fold_pooled_auroc([fold], n=0)
+    assert out["auroc"] == pytest.approx(roc_auc(scores, labels))
+    assert out["per_fold"] == [pytest.approx(roc_auc(scores, labels))]
+
+
+def test_fold_pooled_auroc_never_compares_across_folds():
+    # Fold 1's scores are offset by +100. Pooling raw scores would rank fold 0's NOK below
+    # fold 1's OK; within-fold pairing sees two perfectly separated folds.
+    f0 = _fold(ok_a=(0.0, 0), nok=(1.0, 1))
+    f1 = _fold(ok_b=(100.0, 0), nok=(101.0, 1))
+    out = fold_pooled_auroc([f0, f1], n=0)
+    assert out["auroc"] == pytest.approx(1.0)
+    assert (out["n_normal"], out["n_anomalous"]) == (2, 1)
+
+
+def test_fold_pooled_auroc_weights_every_distinct_unit_equally():
+    # "fixed" is in both folds' test sets, each rotated OK in one. The NOK beats the fixed
+    # OK in both folds and loses to "ok_b" in fold 1 only. Three distinct OK units of equal
+    # weight, one of them misranked -> 2/3; counting "fixed" twice would give 3/4.
+    f0 = _fold(fixed=(0.0, 0), ok_a=(0.0, 0), nok=(1.0, 1))
+    f1 = _fold(fixed=(0.0, 0), ok_b=(2.0, 0), nok=(1.0, 1))
+    out = fold_pooled_auroc([f0, f1], n=0)
+    assert out["auroc"] == pytest.approx(2 / 3)
+    assert out["per_fold"] == [pytest.approx(1.0), pytest.approx(0.5)]
+
+
+def test_fold_pooled_auroc_interval_and_degenerate_input():
+    rng = np.random.default_rng(0)
+    folds = [
+        {
+            f"{f}-{i}": (float(rng.normal() + lab), lab, f"{f}-{i}")
+            for i, lab in enumerate([0] * 4 + [1] * 8)
+        }
+        for f in range(3)
+    ]
+    out = fold_pooled_auroc(folds, n=300)
+    lo, hi = out["auroc_ci"]
+    assert lo <= out["auroc"] <= hi
+    assert fold_pooled_auroc([_fold(a=(0.0, 0), b=(1.0, 0))]) is None
