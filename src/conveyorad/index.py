@@ -91,6 +91,35 @@ DEFECT_CLASSES = {
 #: other part is an independent object. See README §6.2.
 PART_GROUPS = {"1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "7": "7+8", "8": "7+8"}
 
+#: The 14 OK passages are 7 physical connectors, two passes each, keyed by the passage's
+#: ``exp_YYYYMMDD_HHMMSS`` time stamp (Alexandre, 2026-11-10). OK passages carry no
+#: ``part_id`` on disk, so this table is the only record of which passages are one object.
+#: Consecutive in recording order except ``ok6`` / ``ok7``. ``scripts/build_splits.py``
+#: groups the cross-validation folds by it.
+OK_CONNECTORS = {
+    "ok1": ("151743", "151817"),
+    "ok2": ("151834", "151850"),
+    "ok3": ("152044", "152200"),
+    "ok4": ("152310", "152333"),
+    "ok5": ("152353", "152432"),  # nominal + with_background_objects
+    "ok6": ("154203", "154348"),  # closed_shutter x 2
+    "ok7": ("152527", "155644"),  # with_background_objects + inc_speed
+}
+
+#: Whether the connector was turned 180 degrees between its two passes, so that the side
+#: cameras (0 and 2) see the other face on the second pass. Measured from the side-camera
+#: images (each turned pass shows the reversed terminal numbering and the printed label),
+#: not recorded at capture time. The top camera (1) sees the same face either way.
+OK_CONNECTOR_TURNED = {
+    "ok1": True,
+    "ok2": False,
+    "ok3": True,
+    "ok4": True,
+    "ok5": True,
+    "ok6": True,
+    "ok7": False,
+}
+
 #: Non-positional CVAT attributes that must not be mistaken for a type id.
 _NON_TYPE_ATTRS = frozenset({"occluded", "keyframe", "Rotation", "rot90", "rotationnumber"})
 

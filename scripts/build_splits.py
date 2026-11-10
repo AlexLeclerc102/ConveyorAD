@@ -14,6 +14,37 @@ unseen-object axis.
 Selection is deterministic: passages are taken in sorted order, so re-running reproduces
 the same files.
 
+**OK connectors.** The 14 OK passages are 7 physical connectors, each passed twice and
+placed by hand in between, usually turned 180 degrees so that the side cameras (0 and 2)
+see the other face (Alexandre, 2026-11-10). Which passages belong together is the table
+:data:`conveyorad.index.OK_CONNECTORS`: consecutive passages in recording order, except the
+last four, where the two ``closed_shutter`` passages are one connector and the
+``with_background_objects`` and ``inc_speed`` passages recorded half an hour apart are the
+other. The side-camera faces agree (SIFT matching of camera_0 / camera_2 against one
+reference of each face, checked by eye; recorded as
+:data:`conveyorad.index.OK_CONNECTOR_TURNED`): the turned pass is always the *second* of
+its pair, and two connectors (``ok2``, ``ok7``) were not turned. Appearance
+alone cannot confirm an individual connector -- they are identical products -- so the
+table rests on Alexandre's account plus that consistency.
+
+A connector is therefore an object group like a NOK part, and the base splits above
+predate knowing it: they put connector ``ok4``'s two passages in val and test, and
+``one_class_all_conditions`` / ``supervised_all`` train on the other pass of two OK test
+connectors (``ok5`` via 152432, ``ok6`` via 154203). They are kept unchanged so that
+existing results stay reproducible.
+
+**Grouped cross-validation** (``{split}_fold{k}.json``). Every OK passage is scored exactly
+once, by a model that never saw its connector -- 14 OK test passages over the folds
+instead of 5. Each fold holds one or two connectors out for test and one fully nominal
+connector for validation; train is the rest, filtered by the split's conditions. The NOK
+side, the object groups and the supervision are the base split's. The fold table
+:data:`CV_FOLDS` is written by hand so that each connector is in test exactly once, the two
+``with_background_objects`` connectors never share a fold, and the nominal training set
+stays at the base split's five passages wherever the data allows (4 in one fold). One
+constraint cannot hold: ``closed_shutter`` has a single OK connector (``ok6``), so the fold
+that tests it trains ``one_class_all_conditions`` without that condition. The fold records
+it under ``cv.missing_train_conditions``. ``scripts/cv_summary.py`` combines the folds.
+
 Usage::
 
     uv run python scripts/build_splits.py --root data
@@ -29,7 +60,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import PART_GROUPS, default_data_root, index_dataset
+from conveyorad.index import OK_CONNECTORS, PART_GROUPS, default_data_root, index_dataset
 
 TEST_GROUPS = ("2", "3", "7+8")
 TRAIN_GROUPS = ("1", "4", "5")
@@ -38,6 +69,15 @@ TRAIN_GROUPS = ("1", "4", "5")
 #: ``inc_speed`` has a single OK passage, so it can only sit in test.
 OK_TRAIN = {"nominal": 5, "closed_shutter": 1, "with_background_objects": 1}
 OK_VAL = {"nominal": 2}
+
+#: Grouped cross-validation: ``(test connectors, validation connector)`` per fold. Train is
+#: every other connector, filtered by the split's conditions.
+CV_FOLDS = (
+    (("ok1", "ok6"), "ok2"),
+    (("ok2", "ok7"), "ok3"),
+    (("ok3", "ok5"), "ok4"),
+    (("ok4",), "ok1"),
+)
 
 #: NOK passages held out of training for validation, one per train group so that both the
 #: screw and the terminal-slot classes are represented. Used by the supervised splits
@@ -87,6 +127,48 @@ SPLITS = {
         "val_nok": True,
     },
 }
+
+
+def ok_connectors(keys: list[str], table=OK_CONNECTORS) -> dict[str, str]:
+    """``{passage key: connector}`` from :data:`OK_CONNECTORS`, matched on the trailing stamp.
+
+    Raises unless every key belongs to exactly one connector and every stamp in the table
+    is one of ``keys`` -- a renamed or missing passage must not silently drop out.
+    """
+    by_stamp = {k.rsplit("_", 1)[-1]: k for k in keys}
+    out: dict[str, str] = {}
+    for conn, stamps in table.items():
+        for stamp in stamps:
+            if stamp not in by_stamp:
+                raise ValueError(f"{conn}: no OK passage with stamp {stamp}")
+            if by_stamp[stamp] in out:
+                raise ValueError(f"OK passage {stamp} is in two connectors")
+            out[by_stamp[stamp]] = conn
+    if unassigned := sorted(set(keys) - set(out)):
+        raise ValueError(f"OK passages in no connector: {unassigned}")
+    return out
+
+
+def cv_assignments(connectors: dict[str, str], folds=CV_FOLDS) -> list[tuple[list, list, list]]:
+    """``(train, val, test)`` OK passage keys per fold, from the connector table.
+
+    Raises unless every connector is held out for test in exactly one fold and no fold
+    names a connector twice.
+    """
+    names = sorted(set(connectors.values()))
+    held_out = [c for test, _ in folds for c in test]
+    if sorted(held_out) != names:
+        raise ValueError(f"each connector must be in test exactly once; got {held_out}")
+    out = []
+    for test, val in folds:
+        if val in test:
+            raise ValueError(f"connector {val} is both validation and test")
+        side = {c: "test" if c in test else "val" if c == val else "train" for c in names}
+        parts = {"train": [], "val": [], "test": []}
+        for key, conn in sorted(connectors.items()):
+            parts[side[conn]].append(key)
+        out.append((parts["train"], parts["val"], parts["test"]))
+    return out
 
 
 def main() -> int:
@@ -150,7 +232,7 @@ def main() -> int:
     def frames(keys):
         return sum(by_key[k].n_frames for k in keys)
 
-    for name, spec in SPLITS.items():
+    def write(name, spec, ok_train, ok_val, ok_test, cv=None):
         train = cond_of(ok_train, spec["train_ok_conditions"])
         if spec["train_nok"]:
             train += cond_of(nok_train, spec["train_nok_conditions"])
@@ -160,6 +242,7 @@ def main() -> int:
         # point can be taken as a percentile of the normal validation scores.
         val = sorted(ok_val + (nok_val if spec["val_nok"] else []))
         test = sorted(ok_test + nok_test)
+        assert not (set(train) & set(val) | set(train) & set(test) | set(val) & set(test))
 
         doc = {
             "name": name,
@@ -187,13 +270,47 @@ def main() -> int:
                 for part, keys in (("train", train), ("val", val), ("test", test))
             },
         }
+        if cv is not None:
+            doc["cv"] = cv
         (out_dir / f"{name}.json").write_text(json.dumps(doc, indent=1) + "\n")
         c = doc["counts"]
         print(
-            f"{name:<26} train {c['train']['passages']:>2}p/{c['train']['frames']:>4}f  "
+            f"{name:<30} train {c['train']['passages']:>2}p/{c['train']['frames']:>4}f  "
             f"val {c['val']['passages']:>2}p/{c['val']['frames']:>4}f  "
             f"test {c['test']['passages']:>2}p/{c['test']['frames']:>4}f"
         )
+
+    for name, spec in SPLITS.items():
+        write(name, spec, ok_train, ok_val, ok_test)
+
+    # ---- grouped cross-validation over the OK connectors ------------------------------
+    connectors = ok_connectors(ok_train + ok_val + ok_test)
+    print()
+    for name, spec in SPLITS.items():
+        for fold, (cv_train, cv_val, cv_test) in enumerate(cv_assignments(connectors)):
+            test_conn, val_conn = CV_FOLDS[fold]
+            # A condition may be absent from train only when every connector that has it
+            # is held out for test in this fold.
+            have = {by_key[k].passage_type for k in cv_train}
+            missing = sorted(set(spec["train_ok_conditions"]) - have)
+            for cond in missing:
+                owners = {connectors[k] for k in connectors if by_key[k].passage_type == cond}
+                assert owners <= set(test_conn), (name, fold, cond, owners)
+            cv = {
+                "base": name,
+                "fold": fold,
+                "n_folds": len(CV_FOLDS),
+                "test_connectors": list(test_conn),
+                "val_connector": val_conn,
+                "ok_connectors": connectors,
+                "missing_train_conditions": missing,
+                "description": (
+                    f"Fold {fold} of {len(CV_FOLDS)} of {name}: OK connectors "
+                    f"{', '.join(test_conn)} in test, {val_conn} in validation; the NOK "
+                    "side is the base split's."
+                ),
+            }
+            write(f"{name}_fold{fold}", spec, cv_train, cv_val, cv_test, cv=cv)
 
     print("\ntest set composition by condition:")
     for cond, n in sorted(Counter(by_key[k].passage_type for k in ok_test + nok_test).items()):

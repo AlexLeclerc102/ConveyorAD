@@ -337,4 +337,16 @@ def load_split(
     leaked = (groups("train") | groups("val")) & groups("test")
     if leaked:
         raise ValueError(f"split {name!r} leaks object group(s) {sorted(leaked)} into test")
+
+    # The grouped-CV splits also name the OK connectors (two passes each); the same rule
+    # holds for them. The base splits predate that knowledge and carry no such table.
+    connectors = (doc.get("cv") or {}).get("ok_connectors")
+    if connectors:
+        sides = {
+            part: {connectors[k] for k in keys if k in connectors}
+            for part, keys in doc["splits"].items()
+        }
+        shared = (sides["train"] | sides["val"]) & sides["test"] | sides["train"] & sides["val"]
+        if shared:
+            raise ValueError(f"split {name!r} splits OK connector(s) {sorted(shared)}")
     return split
