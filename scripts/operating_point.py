@@ -20,14 +20,14 @@ things it leaves open are read here from the same fold runs, with no model pass:
   One connector is a small calibration set, which is the point: this is what transfers
   from one known-good part to the others.
 
-**The threshold is bracketed, not known.** A fused run keeps its validation frame scores in
-``calibration.json`` per camera but *sorted*, so the two validation passes cannot be told
-apart. What the file does fix is an interval for the higher of the two passage scores: it
-is at least the mean of all validation frames (the two passes pooled), and at most the
-score a pass would have if it held the highest frames of every camera. Counts are given at
-both ends. The upper end is the lenient one: the true threshold gives at least as many
-false alarms and at most as many misses as it does. The exact threshold needs the
-validation frames scored per passage (a GPU pass over about 200 frames per fold).
+**The threshold is exact when the run has ``val_passage_scores.json``**
+(``scripts/validation_passage_scores.py``, which rescored the validation frames with their
+passage and checked them against the run's own). Without it, it is bracketed: a fused run
+keeps its validation frame scores in ``calibration.json`` per camera but *sorted*, so the
+two validation passes cannot be told apart. That file still fixes an interval for the
+higher of the two passage scores: at least the mean of all validation frames (the two
+passes pooled), at most the score a pass would have if it held the highest frames of every
+camera. Counts are then given at both ends; the upper end is the lenient one.
 
 The margin needs no validation score and is exact. Only runs with ``calibration: none``
 are read, since that is the scale ``unit_scores`` is on, and only the mean pooler, for which
@@ -91,6 +91,14 @@ def threshold_bounds(
         ]
         upper.append(float(np.concatenate(top).mean()))
     return float(everything.mean()), max(upper)
+
+
+def exact_threshold(per_passage: dict[str, dict[str, list[float]]]) -> float:
+    """The highest mean-pooled validation passage score, frames of all cameras pooled."""
+    return max(
+        float(np.mean([s for scores in cameras.values() for s in scores]))
+        for cameras in per_passage.values()
+    )
 
 
 def fold_summary(test: dict[str, tuple[float, int]], bounds: tuple[float, float]) -> dict:
@@ -157,9 +165,14 @@ def main() -> int:
         "| missed | missed at zero test FA |"
     )
     note = (
-        "False alarms and misses are ranges: the validation threshold is known to an "
-        "interval (see the module docstring). The first figure of each range is certain."
+        "False alarms and misses at the validation threshold. A range means the threshold "
+        "is only known to an interval for that run (see the module docstring); the first "
+        "figure of a range is certain."
     )
+
+    def span(lo: int, hi: int) -> str:
+        return f"{lo}" if lo == hi else f"{lo}–{hi}"
+
     lines = [header, "|---|---|---|---:|---|---:|---:|---:|"]
     details, payload = [], []
     counts = {}
@@ -182,7 +195,12 @@ def main() -> int:
                         break
                     if name not in counts:
                         counts[name] = validation_frame_counts(load_split(name, root=args.root))
-                    bounds = threshold_bounds(calibration["normal_scores"], counts[name])
+                    exact_path = directory / "val_passage_scores.json"
+                    if exact_path.exists():
+                        t = exact_threshold(json.loads(exact_path.read_text()))
+                        bounds = (t, t)
+                    else:
+                        bounds = threshold_bounds(calibration["normal_scores"], counts[name])
                     test = {key: (s, y) for key, (s, y) in scores.items()}
                     folds.append(fold_summary(test, bounds))
                 if len(folds) != n_folds:
@@ -204,8 +222,8 @@ def main() -> int:
                     f"| {method} | {base} | {run} "
                     f"| {sum(f['margin'] > 0 for f in folds)} / {n_folds} "
                     f"| {margins} "
-                    f"| {total['false_alarms_min']}–{total['false_alarms_max']} / {n_normal} "
-                    f"| {total['missed_min']}–{total['missed_max']} / {n_defective} "
+                    f"| {span(total['false_alarms_min'], total['false_alarms_max'])} / {n_normal} "
+                    f"| {span(total['missed_min'], total['missed_max'])} / {n_defective} "
                     f"| {sum(f['missed_at_test_zero_fa'] for f in folds)} / {n_defective} |"
                 )
                 certain = [
