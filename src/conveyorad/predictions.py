@@ -29,7 +29,7 @@ grades the map of a single frame rather than the pooled 1.1e10-pixel average.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +45,20 @@ DEFAULT_MAP_SIZE = 320
 
 #: Name of the dump directory inside a run directory.
 PREDICTIONS_DIRNAME = "predictions"
+
+
+def predictions_dirname(partition: str) -> str:
+    """Where a dump of ``partition`` lives inside a run directory.
+
+    ``test`` keeps the bare :data:`PREDICTIONS_DIRNAME` that the explorer and every existing
+    dump already use; anything else is suffixed. Without this the partitions share a path,
+    so dumping ``val`` — which is how a fusion gets calibrated without touching a defect —
+    silently destroys the test dump, leaving it next to a ``result.json`` that still
+    describes the test pass. That corruption reads as a finding rather than as an error,
+    which is why the convention lives here rather than in whichever script dumps next.
+    """
+    return PREDICTIONS_DIRNAME if partition == "test" else f"{PREDICTIONS_DIRNAME}-{partition}"
+
 
 _RECORDS_FILE = "predictions.jsonl"
 _META_FILE = "meta.json"
@@ -73,6 +87,40 @@ def _downscale(array: np.ndarray, size: int, *, mask: bool = False) -> np.ndarra
             Image.fromarray(array.astype(np.float32)).resize(target, resample), dtype=np.float32
         )
     return out > 0 if mask else out
+
+
+def strict_masks(frame, shape: tuple[int, int]) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(defect, object)`` masks for ``frame``, resampled to ``shape``, **undilated**.
+
+    The dump's own masks are area-averaged and kept on *any* overlap, which grows a defect
+    by up to one output pixel — measured at 1.6x the dots' true share of the object on part
+    8. That is invisible to a rank over thousands of object pixels and decisive for anything
+    counting a small set of hot pixels, so every analysis that asks "is the defect in this
+    set" reloads the native masks through here and keeps an output pixel only when the
+    defect covers at least half of it.
+
+    Returns ``None`` when the frame has no defect mask, or when the resampled defect and
+    the object do not overlap.
+    """
+    from PIL import Image
+
+    from conveyorad.methods.crop import load_object_mask
+
+    if frame.anomaly_mask is None:
+        return None
+
+    def box(arr: np.ndarray) -> np.ndarray:
+        img = Image.fromarray(np.asarray(arr, dtype=np.float32))
+        return np.asarray(img.resize((shape[1], shape[0]), Image.BOX), dtype=np.float32)
+
+    truth = np.asarray(Image.open(frame.anomaly_mask)) > 0
+    if truth.ndim == 3:
+        truth = truth.any(-1)
+    inside = box(load_object_mask(frame)) > 0
+    positives = (box(truth) >= 0.5) & inside
+    if not positives.any() or not (inside & ~positives).any():
+        return None
+    return positives, inside
 
 
 def map_diagnostics(
@@ -173,12 +221,16 @@ class PredictionWriter:
             "stem": frame.stem,
             "frame_index": frame.frame_index,
             "y": int(obs.label),
-            "ambiguous": bool(obs.ambiguous),
-            "score": float(obs.prediction.score),
+            "unseen_defect": bool(obs.unseen_defect),
+            # None: a Phase 2 frame with no object, which the pipeline did not score.
+            "score": None if obs.prediction.score is None else float(obs.prediction.score),
             "defect_classes": sorted(obs.defect_classes),
             "image": self._relative(frame.image),
             "has_map": False,
         }
+        if obs.prediction.object_present is not None:  # Phase 2: the pipeline's segmentation
+            record["object_present"] = bool(obs.prediction.object_present)
+            record["object_iou"] = obs.object_iou
 
         amap = obs.prediction.anomaly_map
         if amap is not None:
@@ -303,6 +355,84 @@ def read_meta(predictions_dir: str | Path) -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
+# ---------------------------------------------------------------------------------
+# rebuilding the evaluation units from a dump
+# ---------------------------------------------------------------------------------
+#
+# :mod:`conveyorad.evaluate` builds frame, view and passage units while a model runs; these
+# rebuild the same three from a dump, so a pooling sweep, a fusion rule or a confidence
+# interval can be recomputed offline in seconds rather than by replaying a GPU pass. The
+# label rules must match the harness exactly — frame label from the mask, view label from
+# any frame of that camera, passage label from the OK/NOK folder — which is what
+# ``pooling_sweep.py --verify`` checks against each run's ``result.json`` before reporting.
+
+
+def frame_arrays(records: Sequence[dict]) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """Image level: the label is the frame's own mask, never the OK/NOK folder.
+
+    The third return is each frame's passage, the cluster an interval has to resample.
+    Unscored frames (Phase 2, no object) are left out, as the harness leaves them out.
+    """
+    records = [r for r in records if r["score"] is not None]
+    return (
+        np.array([r["score"] for r in records], dtype=np.float64),
+        np.array([r["y"] for r in records], dtype=int),
+        [r["passage"] for r in records],
+    )
+
+
+def group_scores(
+    records: Sequence[dict],
+    key: Callable[[dict], object],
+    label: Callable[[list[dict]], int],
+) -> tuple[dict[object, np.ndarray], dict[object, int]]:
+    grouped: dict[object, list[dict]] = {}
+    for r in records:
+        grouped.setdefault(key(r), []).append(r)
+    scores = {
+        k: np.array([r["score"] for r in v if r["score"] is not None], dtype=np.float64)
+        for k, v in grouped.items()
+    }
+    labels = {k: label(v) for k, v in grouped.items()}
+    return scores, labels
+
+
+def view_units(records: Sequence[dict]):
+    """View level: does this camera ever see the defect during the passage?"""
+    return group_scores(
+        records,
+        key=lambda r: (r["passage"], r["camera"]),
+        label=lambda rs: int(any(r["y"] for r in rs)),
+    )
+
+
+def passage_units(records: Sequence[dict]):
+    """Passage level: is this part defective? The label is the folder, not any mask."""
+    return group_scores(
+        records,
+        key=lambda r: r["passage"],
+        label=lambda rs: int(rs[0]["passage_y"]),
+    )
+
+
+def pooled_arrays(
+    scores: dict[object, np.ndarray], labels: dict[object, int], pooler: Callable
+) -> tuple[np.ndarray, np.ndarray, list[str]]:
+    """One score per unit, with the passage each unit belongs to.
+
+    A view key is ``(passage, camera)`` and a passage key is the passage itself, so the
+    cluster is the first element either way — which matters for a fused run, where one
+    passage contributes three views. A unit with no scored frame pools to ``inf``, as in the
+    harness (:func:`conveyorad.evaluate.evaluate`).
+    """
+    keys = sorted(scores, key=str)
+    return (
+        np.array([pooler(scores[k]) if scores[k].size else np.inf for k in keys]),
+        np.array([labels[k] for k in keys]),
+        [k[0] if isinstance(k, tuple) else k for k in keys],
+    )
+
+
 def load_frame(predictions_dir: str | Path, record: dict) -> np.ndarray | None:
     """Dequantise one stored map back onto the scores' own scale.
 
@@ -421,7 +551,7 @@ def dump_from_frames(
                 object_mask=None,
                 truth=None,
                 defect_classes=(),
-                ambiguous=False,
+                unseen_defect=False,
             )
         )
     return writer.close()

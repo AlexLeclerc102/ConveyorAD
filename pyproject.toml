@@ -4,7 +4,9 @@ version = "0.1.0"
 description = "ConveyorAD: a multi-view video dataset and benchmark for anomaly detection on a conveyor belt"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "CC-BY-4.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Alexandre Leclerc", email = "alexandre.leclerc102@pm.me" }]
 dependencies = [
     "numpy>=1.24",
     "pillow>=10.0",
@@ -71,5 +73,5 @@ testpaths = ["tests"]
 addopts = "-q"
 markers = [
     "slow: needs torch; trains a tiny model end to end",
-    "parity: compares against the reference repos under $CONVEYORAD_REFERENCE_ROOT (~/buawei)",
+    "parity: compares against the reference repos under $CONVEYORAD_REFERENCE_ROOT (default: next to this repo)",
 ]

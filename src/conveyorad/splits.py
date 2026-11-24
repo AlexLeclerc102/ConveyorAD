@@ -5,7 +5,7 @@ test set, so results across supervision regimes are directly comparable. See REA
 
     from conveyorad.splits import load_split
 
-    split = load_split("one_class_nominal", root="~/buawei/conveyorad_data")
+    split = load_split("one_class_nominal", root="data")
     for frame, label in split.frames("train"):
         ...
 """
@@ -28,6 +28,7 @@ from conveyorad.index import (
     Frame,
     Passage,
     anomaly_types_of,
+    default_data_root,
     index_dataset,
 )
 
@@ -81,19 +82,20 @@ class Split:
         partition: Partition,
         *,
         camera: str | None = None,
-        exclude_ambiguous: bool = False,
+        exclude_unseen_defects: bool = False,
         require_object: bool = False,
     ) -> Iterator[tuple[Frame, int]]:
         """Yield ``(frame, label)`` for **image-level** classification.
 
         The question is "does this image contain a visible defect?", so the label is 1 iff
         the frame's ground-truth mask is non-empty. A frame from a defective part whose
-        defect faces away from the camera is therefore **normal** — it is a hard negative,
-        not a positive, and labelling it otherwise would ask a detector to fire on an
+        defect faces away from the camera is therefore **normal** — it genuinely shows
+        nothing wrong, and labelling it otherwise would ask a detector to fire on an
         image with nothing to see.
 
-        ``exclude_ambiguous`` drops those frames entirely instead. They are sound
-        negatives, so this is a sensitivity check, not the default protocol.
+        ``exclude_unseen_defects`` drops those frames entirely instead. This is a
+        sensitivity check, not the default protocol — the default folds them in as
+        ordinary negatives, which is what they visually are.
 
         ``require_object`` drops the 14 frames in which the part has not yet entered, or
         has already left, the camera's field of view. **Phase 1 must set this** — those
@@ -108,11 +110,63 @@ class Split:
                     continue
                 for frame in view.frames:
                     label = frame_label(frame)
-                    if exclude_ambiguous and passage.label == "NOK" and label == 0:
+                    if exclude_unseen_defects and passage.label == "NOK" and label == 0:
                         continue
                     if require_object and not frame.has_object():
                         continue
                     yield frame, label
+
+    # -- segmenter training data (Phase 2) ------------------------------------------
+
+    @property
+    def is_supervised(self) -> bool:
+        """True when the training partition contains defective passages.
+
+        The one-class splits train on OK passages only; the ``supervised_*`` splits also
+        train on NOK ones. This is what decides whether a Phase 2 segmenter may see them.
+        """
+        return any(p.label == "NOK" for p in self.partitions["train"])
+
+    def segmentation_frames(
+        self,
+        partition: Partition = "train",
+        *,
+        camera: str | None = None,
+        include_defective: bool | None = None,
+    ) -> list[Frame]:
+        """Frames a Phase 2 segmenter may train on; each carries its reference object mask.
+
+        README §7: any frame of the split's **train** partition, with its object mask — OK
+        passages only on a one-class split, OK **and** NOK on a supervised one, where the
+        defect labels are already public and a segmenter that has seen a missing screw
+        learns that the part is still the whole part. ``val`` is allowed too, for checkpoint
+        selection; ``test`` never is.
+
+        ``include_defective`` defaults to :attr:`is_supervised`. Pass ``False`` on a
+        supervised split for the OK-only ablation, which separates anomaly supervision from
+        a segmenter that has seen defects. ``True`` on a one-class split raises: it has no
+        defective passages to include, so asking for them is a mistake about the split.
+
+        Frames with an empty object mask are kept — they are the only examples of "no
+        object here" a segmenter will see. The mask is at ``frame.object_mask``.
+        """
+        if partition == "test":
+            raise ValueError("a segmenter may not train or select on the test partition")
+        if include_defective is None:
+            include_defective = self.is_supervised
+        elif include_defective and not self.is_supervised:
+            raise ValueError(
+                f"{self.name!r} is a one-class split: its training partition has no defective "
+                "passages, and it may not use any"
+            )
+        frames: list[Frame] = []
+        for passage in self.partitions[partition]:
+            if passage.label == "NOK" and not include_defective:
+                continue
+            for camera_id, view in sorted(passage.views.items()):
+                if camera is None or camera_id == camera:
+                    frames.extend(view.frames)
+        return frames
 
     # -- unit 2: one camera's sequence of one passage -------------------------------
 
@@ -249,7 +303,7 @@ def available_splits(splits_dir: str | Path = SPLITS_DIR) -> list[str]:
 
 def load_split(
     name: str,
-    root: str | Path = "~/buawei/conveyorad_data",
+    root: str | Path | None = None,
     splits_dir: str | Path = SPLITS_DIR,
 ) -> Split:
     path = Path(splits_dir) / f"{name}.json"
@@ -259,7 +313,9 @@ def load_split(
         )
     doc = json.loads(path.read_text())
 
-    root = Path(root).expanduser()
+    # Resolved here rather than in the signature: a default evaluated at import time would
+    # freeze CONVEYORAD_ROOT as it was when this module was first imported.
+    root = default_data_root() if root is None else Path(root).expanduser()
     by_key = {p.key: p for p in _index(str(root))}
     missing = [k for keys in doc["splits"].values() for k in keys if k not in by_key]
     if missing:
@@ -281,4 +337,16 @@ def load_split(
     leaked = (groups("train") | groups("val")) & groups("test")
     if leaked:
         raise ValueError(f"split {name!r} leaks object group(s) {sorted(leaked)} into test")
+
+    # The grouped-CV splits also name the OK connectors (two passes each); the same rule
+    # holds for them. The base splits predate that knowledge and carry no such table.
+    connectors = (doc.get("cv") or {}).get("ok_connectors")
+    if connectors:
+        sides = {
+            part: {connectors[k] for k in keys if k in connectors}
+            for part, keys in doc["splits"].items()
+        }
+        shared = (sides["train"] | sides["val"]) & sides["test"] | sides["train"] & sides["val"]
+        if shared:
+            raise ValueError(f"split {name!r} splits OK connector(s) {sorted(shared)}")
     return split

@@ -7,10 +7,11 @@
 tensor; that catches a wrong layer or a wrong constant, but not a wrong *training* setup —
 a schedule stepped per epoch instead of per iteration produces correct tensors and a bad
 model. This closes that gap by training on MVTec categories and comparing image AUROC to
-the numbers the authors published, which are already on disk:
+the numbers the authors published, read from the reference checkouts
+(:func:`conveyorad.index.default_reference_root`):
 
-* ``~/buawei/EfficientAD/results/mvtec_ad_small.json``
-* ``~/buawei/SuperSimpleNet/paper_results/{icpr,jims}/results_avg_std.json``
+* ``EfficientAD/results/mvtec_ad_small.json``
+* ``SuperSimpleNet/paper_results/{icpr,jims}/results_avg_std.json``
 * Dinomaly: 99.6 mean image AUROC on MVTec (its README's multi-class table)
 
 Needs MVTec AD downloaded (~5 GB) and, realistically, a GPU. Everything runs at Phase 2 —
@@ -23,17 +24,19 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import Frame
+from conveyorad.index import Frame, default_reference_root
 from conveyorad.methods import available_methods, get_method
 from conveyorad.metrics import PixelAccumulator, average_precision, roc_auc
 
-REFERENCE_ROOT = Path("~/buawei").expanduser()
+REFERENCE_ROOT = default_reference_root()
 
 #: Published mean image AUROC on MVTec AD, for the headline comparison.
 PUBLISHED_MEAN = {
@@ -115,7 +118,9 @@ def mvtec_frames(root: Path, category: str, partition: str) -> list[tuple[Frame,
     return frames
 
 
-def run_category(cls, kwargs, root: Path, category: str, *, with_maps: bool) -> dict:
+def run_category(
+    cls, kwargs, root: Path, category: str, *, with_maps: bool, time_inference: bool = True
+) -> dict:
     from PIL import Image
 
     train = [f for f, _ in mvtec_frames(root, category, "train")]
@@ -123,7 +128,22 @@ def run_category(cls, kwargs, root: Path, category: str, *, with_maps: bool) -> 
 
     method = cls(cls.config_class(**kwargs))
     print(f"  fitting on {len(train)} normal images")
+    started = time.time()
     method.fit(train)
+    method.train_seconds = time.time() - started
+    print(f"  fitted in {method.train_seconds:.1f}s")
+
+    inference_seconds_per_frame: dict[str, float] = {}
+    if time_inference:
+        from run_benchmark import TIMING_FRAMES, measure_inference_timing
+
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp) / "model.pt"
+            method.save(checkpoint)
+            timing_sample = [f for f, _ in test[: TIMING_FRAMES + 1]]
+            inference_seconds_per_frame = measure_inference_timing(
+                cls, checkpoint, timing_sample, with_maps=with_maps
+            )
 
     scores, labels = [], []
     pixels = PixelAccumulator()
@@ -135,10 +155,17 @@ def run_category(cls, kwargs, root: Path, category: str, *, with_maps: bool) -> 
             scores.append(prediction.score)
             labels.append(label)
             if with_maps and prediction.anomaly_map is not None:
+                # Phase 2 has no crop to paste the map back through, so it comes back at
+                # model-input resolution while MVTec's ground truth is native-resolution
+                # (and varies by category) — resize the mask down to the map instead.
+                height, width = prediction.anomaly_map.shape
                 if frame.anomaly_mask is not None:
-                    truth = np.asarray(Image.open(frame.anomaly_mask)) > 0
+                    truth_img = Image.open(frame.anomaly_mask).resize(
+                        (width, height), Image.NEAREST
+                    )
+                    truth = np.asarray(truth_img) > 0
                 else:
-                    truth = np.zeros(prediction.anomaly_map.shape, dtype=bool)
+                    truth = np.zeros((height, width), dtype=bool)
                 pixels.add(prediction.anomaly_map, truth)
 
     scores = np.asarray(scores, dtype=float)
@@ -149,6 +176,8 @@ def run_category(cls, kwargs, root: Path, category: str, *, with_maps: bool) -> 
         "n_test": len(test),
         "image_auroc": roc_auc(scores, labels),
         "image_ap": average_precision(scores, labels),
+        "train_seconds": method.train_seconds,
+        "inference_seconds_per_frame": inference_seconds_per_frame,
     }
     if with_maps and pixels.n_positive:
         metrics = pixels.compute()
@@ -164,7 +193,15 @@ def main() -> int:
     parser.add_argument("--categories", nargs="+", default=["bottle", "cable"])
     parser.add_argument("--device", default="auto")
     parser.add_argument("--no-maps", action="store_true")
+    parser.add_argument(
+        "--no-time-inference", action="store_true", help="skip the per-device latency benchmark"
+    )
     parser.add_argument("--out", default=None, help="write the full comparison here")
+    parser.add_argument(
+        "--restart",
+        action="store_true",
+        help="ignore any existing --out results and rerun every category from scratch",
+    )
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE")
     args = parser.parse_args()
 
@@ -175,18 +212,66 @@ def main() -> int:
             "https://www.mvtec.com/company/research/datasets/mvtec-ad and pass --mvtec-root."
         )
 
+    if args.device in ("auto", "cuda"):
+        # Every image here is resized to a fixed square, so cuDNN can safely autotune and
+        # reuse the fastest convolution algorithm instead of picking conservatively every call.
+        import torch
+
+        torch.backends.cudnn.benchmark = True
+
     from run_benchmark import parse_overrides
 
     cls = get_method(args.method)
     kwargs = {"phase": 2, "device": args.device, **parse_overrides(args.set)}
+    # Every MVTec category shares the same on-disk layout (train/good/000.png,
+    # test/<defect>/000.png, ...), and the preprocessing cache keys off that relative path
+    # without the category name (see frame_key) -- sharing one cache_dir across categories
+    # makes them silently steal each other's cached, wrong images. Namespace it per category.
+    base_cache_dir = kwargs.pop("cache_dir", "outputs/cache")
     published = published_per_category(args.method)
 
-    rows = []
+    # Each category is an independent, expensive run (training + inference). Persist a row to
+    # --out as soon as it finishes so a crash or interruption partway through a --categories list
+    # doesn't force redoing the categories that already completed -- rerunning just re-reads them
+    # from disk and picks up where it left off, unless --restart says to throw them away.
+    rows: list[dict] = []
+    out_path = Path(args.out).expanduser() if args.out else None
+    if out_path is not None and out_path.exists() and not args.restart:
+        existing = json.loads(out_path.read_text())
+        if existing.get("method") == args.method:
+            rows = existing.get("rows", [])
+
+    done = {row["category"] for row in rows}
+    if done:
+        print(f"resuming: {len(done)} category(ies) already in {out_path}: {sorted(done)}")
+
+    def save() -> None:
+        if out_path is None:
+            return
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps({"method": args.method, "rows": rows}, indent=2))
+
     for category in args.categories:
+        if category in done:
+            print(f"[{category}] already done, skipping")
+            continue
         print(f"[{category}]")
-        row = run_category(cls, kwargs, root, category, with_maps=not args.no_maps)
+        category_kwargs = {
+            **kwargs,
+            "cache_dir": None if base_cache_dir is None else f"{base_cache_dir}/mvtec-{category}",
+        }
+        row = run_category(
+            cls,
+            category_kwargs,
+            root,
+            category,
+            with_maps=not args.no_maps,
+            time_inference=not args.no_time_inference,
+        )
         row["published"] = published.get(category)
         rows.append(row)
+        done.add(category)
+        save()
         print(f"  image AUROC {row['image_auroc']:.4f}", end="")
         if row["published"] is not None:
             delta = row["image_auroc"] - row["published"]
@@ -194,18 +279,27 @@ def main() -> int:
             print(f"  published {row['published']:.4f}  delta {delta:+.4f}  {verdict}")
         else:
             print("  (no published per-class number on disk)")
+        print(f"  train {row['train_seconds']:.1f}s", end="")
+        if row["inference_seconds_per_frame"]:
+            infer = ", ".join(
+                f"{d} {s * 1000:.1f} ms/frame"
+                for d, s in row["inference_seconds_per_frame"].items()
+            )
+            print(f"  inference {infer}")
+        else:
+            print()
 
-    ours = float(np.mean([r["image_auroc"] for r in rows]))
-    print(f"\nmean image AUROC over {len(rows)} categories: {ours:.4f}")
+    requested = [r for r in rows if r["category"] in set(args.categories)]
+    ours = float(np.mean([r["image_auroc"] for r in requested]))
+    print(f"\nmean image AUROC over {len(requested)} categories: {ours:.4f}")
     reference = PUBLISHED_MEAN.get(args.method)
     if reference is not None:
         print(f"published mean over all 15 categories: {reference:.4f} (not the same subset)")
 
-    if args.out:
-        Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out).write_text(json.dumps({"method": args.method, "rows": rows}, indent=2))
-        print(f"wrote {args.out}")
+    if out_path is not None:
+        print(f"wrote {out_path}")
     # A mismatch is a real failure, so it belongs in the exit code.
+    rows = requested
     mismatched = [
         r
         for r in rows

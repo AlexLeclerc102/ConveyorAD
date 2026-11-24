@@ -61,6 +61,163 @@ def _mid_ranks(sorted_scores: np.ndarray) -> np.ndarray:
     return ((starts + ends + 2) / 2.0)[group]  # mean of the run's 1-based ranks
 
 
+#: Resamples behind an interval. 2 000 is well past where the percentile endpoints stop
+#: moving at this sample size, and the whole thing costs milliseconds on 25 units.
+BOOTSTRAP_DRAWS = 2000
+
+
+def bootstrap_auroc_ci(
+    scores,
+    labels,
+    clusters=None,
+    *,
+    n: int = BOOTSTRAP_DRAWS,
+    seed: int = 0,
+    alpha: float = 0.05,
+) -> tuple[float, float] | None:
+    """Percentile bootstrap interval for :func:`roc_auc`, resampling whole clusters.
+
+    **Why any interval at all.** The test set is 5 OK and 20 NOK passages, so a passage
+    AUROC is a rank statistic over 100 pairs: its resolution is 0.01 and a 0.05 difference
+    is five swapped pairs. A table of three-decimal AUROCs implies a precision the data
+    does not have, and the honest fix is to publish the width alongside the number.
+
+    **Why clusters.** ``clusters`` labels which observations are one draw from the
+    population — the passage, not the frame. The 33 frames of one passage are 33 views of
+    one physical part under one condition; resampling them independently would treat them
+    as 33 trials and shrink the interval by roughly the square root of that, which is how a
+    frame-level AUROC comes to look ten times better determined than it is. Passing
+    ``None`` makes every observation its own cluster, which is correct only when the units
+    already are independent (a view- or passage-level score).
+
+    **What it still overstates.** The right unit is arguably the physical *part* — 25
+    passages are about six objects — but the test split has three object groups, too few to
+    resample. So passages are the finest defensible unit and these intervals are optimistic
+    to that extent. Say so wherever they are published.
+
+    Returns ``None`` when the statistic is undefined (one class absent, no draws, ``n`` of
+    zero), matching :func:`roc_auc`.
+    """
+    if n <= 0:
+        return None
+    scores = np.asarray(scores, dtype=np.float64)
+    labels = np.asarray(labels).astype(int)
+    if roc_auc(scores, labels) is None:
+        return None
+
+    if clusters is None:
+        members = [np.array([i]) for i in range(scores.size)]
+    else:
+        order: dict[object, list[int]] = {}
+        for i, key in enumerate(clusters):
+            order.setdefault(key, []).append(i)
+        members = [np.asarray(v) for v in order.values()]
+
+    rng = np.random.default_rng(seed)
+    draws = []
+    for _ in range(n):
+        picked = rng.integers(0, len(members), len(members))
+        idx = np.concatenate([members[j] for j in picked])
+        value = roc_auc(scores[idx], labels[idx])
+        if value is not None:
+            draws.append(value)
+    if not draws:
+        return None
+    lo, hi = 100 * alpha / 2, 100 * (1 - alpha / 2)
+    return float(np.percentile(draws, lo)), float(np.percentile(draws, hi))
+
+
+def fold_pooled_auroc(
+    folds,
+    *,
+    n: int = BOOTSTRAP_DRAWS,
+    seed: int = 0,
+    alpha: float = 0.05,
+) -> dict | None:
+    """AUROC over the units of several cross-validation folds, never comparing two models.
+
+    ``folds`` holds one mapping per fold, ``{unit key: (score, label, cluster)}`` — the
+    test units that fold's model scored. A unit can sit in the test set of one fold only
+    (a rotated OK passage) or of every fold (the fixed test set).
+
+    **Why not pool the scores.** Each fold is a different model, so its scores share no
+    scale with the next fold's; ranking an OK passage scored by fold 0 against a NOK
+    passage scored by fold 1 would measure the folds' offsets, not the detector. So pairs
+    are formed *within* a fold only, and the folds' pair counts are summed.
+
+    **Why weights.** Summing raw pair counts would count a fixed-test unit once per fold
+    and a rotated one once in total. Each (fold, unit) is weighted by one over the number
+    of folds whose test set holds that unit, so every distinct unit carries the same total
+    weight, and a pair's weight is the product of its two units'. With one fold this is
+    exactly :func:`roc_auc`.
+
+    The interval resamples clusters (passages) as :func:`bootstrap_auroc_ci` does, with
+    the same caveat: the physical part, not the passage, is the independent unit.
+
+    Returns ``{"auroc", "auroc_ci", "n_normal", "n_anomalous", "per_fold"}`` — distinct
+    units per class, and each fold's own AUROC — or ``None`` when no fold has both classes.
+    """
+    folds = [dict(f) for f in folds]
+    seen: dict[str, int] = {}
+    for fold in folds:
+        for key in fold:
+            seen[key] = seen.get(key, 0) + 1
+    clusters = sorted({c for fold in folds for _, _, c in fold.values()})
+    cluster_index = {c: i for i, c in enumerate(clusters)}
+
+    prepared = []
+    for fold in folds:
+        keys = list(fold)
+        scores = np.asarray([fold[k][0] for k in keys], dtype=np.float64)
+        labels = np.asarray([fold[k][1] for k in keys]).astype(bool)
+        weight = np.asarray([1.0 / seen[k] for k in keys])
+        cl = np.asarray([cluster_index[fold[k][2]] for k in keys], dtype=int)
+        neg, pos = ~labels, labels
+        if not neg.any() or not pos.any():
+            prepared.append(None)
+            continue
+        s_neg, s_pos = scores[neg][:, None], scores[pos][None, :]
+        wins = (s_pos > s_neg) + 0.5 * (s_pos == s_neg)
+        prepared.append((wins, weight[neg], weight[pos], cl[neg], cl[pos], scores, labels))
+    if all(p is None for p in prepared):
+        return None
+
+    def statistic(multiplicity: np.ndarray) -> float | None:
+        num = den = 0.0
+        for item in prepared:
+            if item is None:
+                continue
+            wins, w_neg, w_pos, c_neg, c_pos, _, _ = item
+            a = w_neg * multiplicity[c_neg]
+            b = w_pos * multiplicity[c_pos]
+            num += float(a @ wins @ b)
+            den += float(a.sum() * b.sum())
+        return num / den if den > 0 else None
+
+    point = statistic(np.ones(len(clusters)))
+    ci = None
+    if n > 0:
+        rng = np.random.default_rng(seed)
+        draws = []
+        for _ in range(n):
+            picked = rng.integers(0, len(clusters), len(clusters))
+            value = statistic(np.bincount(picked, minlength=len(clusters)).astype(float))
+            if value is not None:
+                draws.append(value)
+        if draws:
+            lo, hi = 100 * alpha / 2, 100 * (1 - alpha / 2)
+            ci = (float(np.percentile(draws, lo)), float(np.percentile(draws, hi)))
+
+    labels_by_key = {k: bool(v[1]) for fold in folds for k, v in fold.items()}
+    return {
+        "auroc": point,
+        "auroc_ci": ci,
+        "n_normal": sum(not v for v in labels_by_key.values()),
+        "n_anomalous": sum(labels_by_key.values()),
+        "per_fold": [None if p is None else roc_auc(p[5], p[6]) for p in prepared],
+    }
+
+
 def average_precision(scores, labels) -> float | None:
     """Average precision, the step-wise sum ``sum_k (R_k - R_{k-1}) * P_k``.
 
@@ -279,7 +436,8 @@ class PixelAccumulator:
         """Add one frame.
 
         ``scores`` and ``truth`` are full-frame arrays; ``valid`` restricts scoring to a
-        region of interest (Phase 1 passes the object mask, Phase 2 passes ``None``).
+        region of interest (the harness passes the object mask united with the defect, see
+        :func:`conveyorad.evaluate.pixel_region`; ``None`` scores the whole frame).
         Regions for PRO are taken from ``truth`` *before* masking, then intersected, so a
         defect is never silently split into two regions by the valid mask.
         """

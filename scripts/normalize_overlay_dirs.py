@@ -10,8 +10,8 @@ the directory holds one render per frame before renaming.
 
 Usage::
 
-    uv run python scripts/normalize_overlay_dirs.py --root ~/buawei/conveyorad_data
-    uv run python scripts/normalize_overlay_dirs.py --root ~/buawei/conveyorad_data --apply
+    uv run python scripts/normalize_overlay_dirs.py --root data
+    uv run python scripts/normalize_overlay_dirs.py --root data --apply
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conveyorad.index import index_dataset
+from conveyorad.index import default_data_root, index_dataset
 
 ALIASES = ("masks", "masks_corrected")
 CANONICAL = "mask"
@@ -30,7 +30,7 @@ CANONICAL = "mask"
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default="~/buawei/conveyorad_data")
+    ap.add_argument("--root", default=default_data_root())
     ap.add_argument("--apply", action="store_true", help="rename (default: dry run)")
     args = ap.parse_args()
 

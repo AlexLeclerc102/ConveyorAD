@@ -38,6 +38,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from conveyorad.index import default_data_root
 from conveyorad.methods import get_method
 from conveyorad.metrics import roc_auc
 from conveyorad.splits import frame_label, load_split
@@ -80,6 +81,7 @@ def score_everything(method, split, camera: str, batch_size: int = 8) -> list[di
                         "partition": partition,
                         "label": label,
                         "part": passage.part_id,
+                        "passage": passage.key,
                         "condition": passage.passage_type,
                         "score": prediction.score,
                         "visible": bool(frame_label(frame)),
@@ -155,12 +157,33 @@ def report(records, condition: str) -> None:
     )
 
 
+def placement_noise(matched, part: str, visible_only: bool = False) -> tuple[float, int]:
+    """Spread of the per-passage mean score within one part, and how many passages it has.
+
+    **The part 7 -> part 8 step is between passages, not within one.** Parts are placed on
+    the belt by hand, so two passages of the same object differ in position and rotation as
+    well as in whatever was done to the part between them. Both parts happen to have been
+    recorded twice under ``nominal``, which makes that nuisance measurable: two passages of
+    the *same* part in the *same* defect state differ by placement alone, so the gap between
+    them is a floor under any claim about the gap between parts 7 and 8.
+    """
+    by_passage = defaultdict(list)
+    for r in matched:
+        if r["part"] == part and (r["visible"] or not visible_only):
+            by_passage[r["passage"]].append(r)
+    means = [mean_score(rows) for rows in by_passage.values()]
+    return (max(means) - min(means) if len(means) > 1 else float("nan")), len(means)
+
+
 def controlled_pair(records, condition: str) -> None:
     """Identity and defect effects, each with the other held fixed.
 
     Parts 7 and 8 are the same physical connector, part 8 carrying two extra ink dots, so
     the step from one to the other isolates the defect. Part 7 against OK test isolates
     identity: neither side shows a defect to this camera.
+
+    Neither step controls **placement** — see :func:`placement_noise`, whose figure is
+    printed underneath and without which neither effect should be quoted.
     """
     matched = [r for r in records if r["condition"] == condition and r["partition"] == "test"]
     ok = [r for r in matched if r["label"] == 0]
@@ -192,6 +215,21 @@ def controlled_pair(records, condition: str) -> None:
         )
     print("  The defect term is measured on the ink dots, the smallest defect class.")
 
+    spread7, n7 = placement_noise(matched, "7")
+    spread8, n8 = placement_noise(matched, "8", visible_only=True)
+    print(
+        f"\n  PLACEMENT the same part, same defect state, a different passage"
+        f"\n    part 7, {n7} passages   {spread7:+.4f}"
+        f"\n    part 8, {n8} passages   {spread8:+.4f}"
+    )
+    floor = max(spread7, spread8)
+    if floor == floor and floor >= abs(defect):
+        print(
+            "\n  The defect step is inside that floor, so on this run it is not separable"
+            "\n  from where the part happened to sit on the belt. Both parts were recorded"
+            "\n  twice and no more, so the floor itself rests on two passages."
+        )
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -199,7 +237,7 @@ def main() -> int:
     parser.add_argument("--camera", default="camera_1")
     parser.add_argument("--split", default="one_class_nominal")
     parser.add_argument("--condition", default="nominal", help="the condition to match on")
-    parser.add_argument("--root", default="~/buawei/conveyorad_data")
+    parser.add_argument("--root", default=default_data_root())
     parser.add_argument("--runs", default="outputs/runs")
     args = parser.parse_args()
 

@@ -5,9 +5,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from conveyorad.baselines import Chance, Oracle
+from conveyorad.baselines import Chance, Oracle, WithSegmenter
 from conveyorad.evaluate import FramePrediction, evaluate, evaluate_per_camera
 from conveyorad.index import CAMERAS
+from conveyorad.segmentation import OracleSegmenter
 
 
 def test_toy_split_has_the_shape_the_tests_assume(toy_split):
@@ -31,7 +32,8 @@ def test_toy_split_has_the_shape_the_tests_assume(toy_split):
 
 @pytest.mark.parametrize("phase", [1, 2])
 def test_oracle_is_perfect_at_every_unit(toy_split, phase):
-    result = evaluate(toy_split, Oracle(), phase=phase, progress=False)
+    predictor = Oracle() if phase == 1 else WithSegmenter(Oracle(), OracleSegmenter())
+    result = evaluate(toy_split, predictor, phase=phase, progress=False)
     assert result.frame["all"].auroc == pytest.approx(1.0)
     assert result.frame["all"].ap == pytest.approx(1.0)
     assert result.pixel["all"].auroc == pytest.approx(1.0, abs=1e-3)
@@ -48,11 +50,16 @@ def test_chance_is_uninformative(toy_split):
 
 
 def test_mean_pooling_dilutes_a_defect_seen_in_few_frames(toy_split):
-    """Why ``max`` is the default, on a detector that fires on the wrong thing.
+    """The failure mode ``mean`` — the default — is exposed to, on a detector that fires
+    on the wrong thing.
 
     The defect is visible in a third of a passage's frames, so averaging over the passage
     divides the evidence by three — enough for a mild, constant false-alarm rate on the OK
-    passages to overtake it, while the maximum is untouched.
+    passages to overtake it, while the maximum is untouched. This is a real cost and the
+    reason ``max`` was the default first; measured across the runs on disk it is simply
+    the smaller of the two effects, ``max`` having no defence against a distractor owning
+    the maximum of a whole view (README §7.4). Both poolers are always computed, so this
+    stays pinned whichever one is the headline.
     """
     from conveyorad.splits import frame_label
 
@@ -95,10 +102,44 @@ def test_phase_1_drops_frames_with_no_object(toy_split, tiny_dataset, monkeypatc
     Image.fromarray(np.zeros_like(original)).save(victim)
     try:
         phase1 = evaluate(toy_split, Chance(), phase=1, progress=False)
-        phase2 = evaluate(toy_split, Chance(), phase=2, progress=False)
+        phase2 = evaluate(
+            toy_split, WithSegmenter(Chance(), OracleSegmenter()), phase=2, progress=False
+        )
     finally:
         Image.fromarray(original).save(victim)
     assert phase2.n_frames == phase1.n_frames + 1
+
+
+def test_defect_pixels_outside_the_object_mask_still_count(toy_split, tiny_dataset):
+    """The reference object mask does not contain every defect (README §6, issue 8).
+
+    Cut the defect out of one frame's object mask, the way the real masks cut out a missing
+    screw's socket: the pixel metrics must count exactly the same positives and negatives,
+    because the region is the object mask united with the defect.
+    """
+    from PIL import Image
+
+    from conveyorad.evaluate import pixel_region
+
+    root, _ = tiny_dataset
+    victim = next(p for p in sorted(root.glob("**/camera_0/*.png")) if p.stem.isdigit())
+    object_path = victim.with_name(f"{victim.stem}_bg.png")
+    original = np.asarray(Image.open(object_path)).copy()
+    defect = np.asarray(Image.open(victim)) > 0
+    before = evaluate(toy_split, Oracle(), phase=1, progress=False).pixel["all"]
+    Image.fromarray(np.where(defect, 0, original).astype(np.uint8)).save(object_path)
+    try:
+        after = evaluate(toy_split, Oracle(), phase=1, progress=False).pixel["all"]
+    finally:
+        Image.fromarray(original).save(object_path)
+    assert (after.n_positive, after.n_negative) == (before.n_positive, before.n_negative)
+
+    obj = np.zeros((4, 4), bool)
+    obj[:2] = True
+    truth = np.zeros((4, 4), bool)
+    truth[1:3, 1] = True
+    assert pixel_region(obj, truth).sum() == 9  # 8 object pixels + the one cut off
+    assert pixel_region(None, truth) is None
 
 
 def test_camera_restriction(toy_split):
@@ -169,6 +210,15 @@ def test_reports_and_serialisation(toy_split):
     assert payload["phase"] == 1
 
 
+def test_report_tolerates_a_camera_without_training_time(toy_split):
+    # ``fused`` reloads three per-camera checkpoints; one written before training time was
+    # recorded comes back with None, and the report must still render.
+    result = evaluate(toy_split, Oracle(), phase=1, progress=False)
+    result.train_seconds = {"camera_0": 12.0, "camera_1": None, "camera_2": None}
+    markdown = result.to_markdown()
+    assert "camera_0 12.0s" in markdown and "camera_1 –" in markdown
+
+
 def test_rejects_bad_arguments(toy_split):
     with pytest.raises(ValueError, match="pooling"):
         evaluate(toy_split, Chance(), pooling="median", progress=False)
@@ -178,7 +228,7 @@ def test_rejects_bad_arguments(toy_split):
         evaluate(toy_split, Chance(), cameras=["camera_9"], progress=False)
 
 
-def test_exclude_ambiguous_only_touches_the_frame_and_pixel_units(toy_split):
+def test_exclude_unseen_defects_only_touches_the_frame_and_pixel_units(toy_split):
     """The §7 sensitivity check: drop appearance-normal frames of defective passages.
 
     They still belong to their passage, so pooling is left alone — only the frame and
@@ -186,7 +236,7 @@ def test_exclude_ambiguous_only_touches_the_frame_and_pixel_units(toy_split):
     """
     kept = evaluate(toy_split, Oracle(with_maps=False), phase=1, progress=False)
     dropped = evaluate(
-        toy_split, Oracle(with_maps=False), phase=1, exclude_ambiguous=True, progress=False
+        toy_split, Oracle(with_maps=False), phase=1, exclude_unseen_defects=True, progress=False
     )
     assert dropped.frame["all"].n_normal < kept.frame["all"].n_normal
     assert dropped.frame["all"].n_anomalous == kept.frame["all"].n_anomalous
@@ -194,4 +244,22 @@ def test_exclude_ambiguous_only_touches_the_frame_and_pixel_units(toy_split):
     for pooling in ("max", "mean"):
         assert dropped.passage[pooling]["all"].as_dict() == kept.passage[pooling]["all"].as_dict()
         assert dropped.view[pooling]["all"].as_dict() == kept.view[pooling]["all"].as_dict()
-    assert dropped.as_dict()["exclude_ambiguous"] is True
+    assert dropped.as_dict()["exclude_unseen_defects"] is True
+
+
+def test_unit_scores_are_serialised_for_every_pooler(toy_split):
+    import json
+
+    from conveyorad.evaluate import POOLERS
+
+    result = evaluate(toy_split, Oracle(), phase=1, progress=False)
+    payload = json.loads(result.to_json())
+    scores = payload["unit_scores"]
+    for unit in ("view", "passage"):
+        assert set(scores[unit]) == set(POOLERS)
+    passages = scores["passage"][result.pooling]
+    assert set(passages) == {p.key for p in toy_split.passages("test")}
+    # the labels stored with the scores are the ones the unit's AUROC was computed from
+    labels = [lab for _, lab in passages.values()]
+    assert sum(labels) == result.passage[result.pooling]["all"].n_anomalous
+    assert all("|" in k for k in scores["view"][result.pooling])

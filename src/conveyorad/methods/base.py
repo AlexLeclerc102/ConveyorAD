@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import ClassVar
 
@@ -61,10 +61,24 @@ class Method(ABC):
     name: ClassVar[str]
     config_class: ClassVar[type[MethodConfig]] = MethodConfig
 
+    #: Whether this method can *consume* the defect labels of a ``supervised_*`` split.
+    #:
+    #: False for everything but SuperSimpleNet, whose segmentation head trains on a mask.
+    #: It exists because :meth:`fit` receives a bare list of frames with the labels already
+    #: discarded, so a one-class method handed a supervised split builds its model of
+    #: normality out of defective frames and reports a number as if nothing happened. The
+    #: runner refuses that combination rather than leaving prose as the only warning.
+    supports_supervision: ClassVar[bool] = False
+
     def __init__(self, config: MethodConfig | None = None) -> None:
         self.config = config or self.config_class()
         self.crop: Crop | None = None
         self._device = None
+        #: Wall-clock seconds :meth:`fit` took, set by the caller — not measured here
+        #: because ``fit`` is abstract and a subclass has no reason to time itself.
+        #: Persisted through :meth:`save`/:meth:`load` so a reused checkpoint still reports
+        #: the training time that produced it.
+        self.train_seconds: float | None = None
 
     # -- geometry ---------------------------------------------------------------
 
@@ -128,30 +142,55 @@ class Method(ABC):
 
     # -- inference --------------------------------------------------------------
 
-    def predict(self, frames: Sequence[Frame], *, with_maps: bool = True) -> list[FramePrediction]:
-        """Score a batch of frames, returning native-resolution maps."""
+    def predict(
+        self,
+        frames: Sequence[Frame],
+        *,
+        with_maps: bool = True,
+        object_masks: Sequence[np.ndarray] | None = None,
+    ) -> list[FramePrediction]:
+        """Score a batch of frames, returning native-resolution maps.
+
+        ``object_masks`` — one boolean native-resolution mask per frame — replaces the
+        reference masks this would otherwise read from disk. A Phase 2 pipeline passes its
+        predicted masks here: the crop is centred on them and the map suppressed outside
+        them, exactly as Phase 1 does with the reference. The preprocessing cache is
+        bypassed for the image whenever a crop is involved, because the cached input was
+        cut around the reference mask and would silently undo the prediction.
+        """
         import torch
 
         from conveyorad.methods.data import normalize
 
         if not frames:
             return []
+        if object_masks is not None and len(object_masks) != len(frames):
+            raise ValueError(f"{len(object_masks)} object masks for {len(frames)} frames")
         pre = self.preprocessor()
-        # Phase 2 never touches the object mask, and a dataset used for a reproduction
-        # check (MVTec) does not ship one at all, so it is only read when it is needed.
+        if object_masks is not None and pre.crop is not None:
+            pre = replace(pre, cache_dir=None)
+        # A whole-frame model never touches the object mask, and a dataset used for a
+        # reproduction check (MVTec) does not ship one at all, so it is only read when needed.
         needs_mask = self.config.phase == 1 or self.crop is not None
-        images, object_masks, native_masks = [], [], []
-        for frame in frames:
-            obj = pre.object_mask(frame) if needs_mask else None
+        images, object_masks_model, native_masks = [], [], []
+        for i, frame in enumerate(frames):
+            if not needs_mask:
+                obj = None
+            elif object_masks is not None:
+                obj = np.asarray(object_masks[i], dtype=bool)
+            else:
+                obj = pre.object_mask(frame)
             images.append(pre.image(frame, obj))
             native_masks.append(obj)
             if needs_mask:
-                object_masks.append(pre.mask(obj, frame, obj))
+                object_masks_model.append(pre.mask(obj, frame, obj))
 
         batch = normalize(np.stack(images)).to(self.device)
         weights = None
-        if self.config.phase == 1 and object_masks:
-            weights = torch.from_numpy(np.stack(object_masks)).float().unsqueeze(1).to(self.device)
+        if self.config.phase == 1 and object_masks_model:
+            weights = (
+                torch.from_numpy(np.stack(object_masks_model)).float().unsqueeze(1).to(self.device)
+            )
 
         self.eval()
         with torch.no_grad():
@@ -177,6 +216,41 @@ class Method(ABC):
     def predictor(self, frames: Iterable[Frame], *, with_maps: bool = True):
         """A :class:`~conveyorad.evaluate.Predictor` over ``frames``, batched."""
         return SequentialBatchPredictor(self, frames, with_maps=with_maps)
+
+    def benchmark_inference(
+        self,
+        frames: Sequence[Frame],
+        *,
+        with_maps: bool = True,
+        n_frames: int = 32,
+        n_warmup: int = 1,
+    ) -> float:
+        """Mean wall-clock seconds of :meth:`predict` per frame, on ``self.device``.
+
+        One frame at a time, matching how the harness itself calls a method through
+        :class:`SequentialBatchPredictor` — a batched throughput number would understate the
+        per-frame latency a line actually sees. ``n_warmup`` frames run first and are
+        discarded, since the first call on a fresh device pays for kernel selection / CUDA
+        context setup that a real deployment only pays once.
+        """
+        import time
+
+        import torch
+
+        sample = list(frames[: max(n_frames, n_warmup)])
+        if not sample:
+            raise ValueError("benchmark_inference needs at least one frame")
+        for frame in sample[:n_warmup]:
+            self.predict([frame], with_maps=with_maps)
+        timed = sample[n_warmup : n_warmup + n_frames] or sample[:1]
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+        started = time.time()
+        for frame in timed:
+            self.predict([frame], with_maps=with_maps)
+        if self.device.type == "cuda":
+            torch.cuda.synchronize()
+        return (time.time() - started) / len(timed)
 
     # -- torch plumbing, overridable --------------------------------------------
 
@@ -218,6 +292,7 @@ class Method(ABC):
                 "method": self.name,
                 "config": self.config.as_dict(),
                 "crop": self.crop.as_dict() if self.crop is not None else None,
+                "train_seconds": self.train_seconds,
                 "modules": {
                     k: v.state_dict()
                     for k, v in self.modules().items()
@@ -238,6 +313,7 @@ class Method(ABC):
             config_doc["device"] = device
         method = cls(cls.config_class.from_dict(config_doc))
         method.crop = Crop.from_dict(doc["crop"]) if doc["crop"] is not None else None
+        method.train_seconds = doc.get("train_seconds")
         method.load_state(doc.get("state", {}))
         modules = method.modules()
         for key, sd in doc.get("modules", {}).items():
@@ -262,17 +338,22 @@ def _mask_map(maps, weights):
 
     Filling with the per-image minimum over the object instead is scale-free and preserves
     the one property that matters: nothing outside the object can outrank anything inside.
+
+    An image whose mask has no pixel left at model resolution is returned untouched, and
+    that is decided **per image**. It used to be decided per batch: scored alone such an
+    image was left unmasked, while beside other frames its whole map was flattened to its
+    own minimum, so its score depended on which frames it was batched with.
     """
     import torch
 
     inside = weights > 0.5
-    if not bool(inside.any()):
+    has_object = inside.any(dim=(1, 2, 3), keepdim=True)
+    if not bool(has_object.any()):
         return maps
     filled = torch.where(inside, maps, torch.full_like(maps, float("inf")))
     floor = filled.amin(dim=(1, 2, 3), keepdim=True)
-    # An image whose object mask is empty has no minimum; leave it untouched.
-    floor = torch.where(torch.isfinite(floor), floor, maps.amin(dim=(1, 2, 3), keepdim=True))
-    return torch.where(inside, maps, floor.expand_as(maps))
+    masked = torch.where(inside, maps, floor.expand_as(maps))
+    return torch.where(has_object, masked, maps)
 
 
 class SequentialBatchPredictor:
@@ -285,8 +366,17 @@ class SequentialBatchPredictor:
     bounded by the batch, and no guessing about what the harness will ask for next.
 
     A frame the ordering does not contain (which should not happen, but a mismatched
-    ``cameras=`` argument would do it) is scored on its own rather than raising.
+    ``cameras=`` argument would do it) is scored on its own rather than raising. The
+    ordering must be the harness's own — :func:`conveyorad.evaluate.stream_frames` — or
+    every call misses and rescores a whole batch.
+
+    Prefetching means holding frames the harness has not asked for yet. For the four
+    reference methods that is harmless: each frame's score is independent of the others in
+    its batch (every network is in eval mode). The harness cannot verify that of an
+    arbitrary model, so this declares ``sees_future`` and Phase 2 refuses it.
     """
+
+    sees_future = True
 
     def __init__(self, method: Method, frames: Iterable[Frame], *, with_maps: bool = True) -> None:
         self.method = method

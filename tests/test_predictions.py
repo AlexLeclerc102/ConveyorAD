@@ -10,11 +10,13 @@ import pytest
 from conveyorad.baselines import Chance, Oracle
 from conveyorad.evaluate import evaluate
 from conveyorad.predictions import (
+    PREDICTIONS_DIRNAME,
     PredictionWriter,
     best_f1_threshold,
     confusion,
     load_frame,
     map_diagnostics,
+    predictions_dirname,
     read_meta,
     read_records,
     threshold_at_fpr,
@@ -88,8 +90,8 @@ def test_image_paths_are_relative_to_the_dataset_root(toy_split, tiny_dataset, t
         assert record["has_map"] is False
 
 
-def test_ambiguous_frames_are_recorded_but_flagged(toy_split, tmp_path):
-    """They leave the metrics under ``exclude_ambiguous``; the dump keeps them anyway.
+def test_unseen_defect_frames_are_recorded_but_flagged(toy_split, tmp_path):
+    """They leave the metrics under ``exclude_unseen_defects``; the dump keeps them anyway.
 
     A failure analysis has to be able to look at exactly the frames the sensitivity check
     removed — that is what makes it a check rather than an assertion.
@@ -97,12 +99,12 @@ def test_ambiguous_frames_are_recorded_but_flagged(toy_split, tmp_path):
     out = tmp_path / "p"
     writer = PredictionWriter(out, map_size=32, store_maps=False)
     result = evaluate(
-        toy_split, Oracle(), phase=1, recorder=writer, exclude_ambiguous=True, progress=False
+        toy_split, Oracle(), phase=1, recorder=writer, exclude_unseen_defects=True, progress=False
     )
     writer.close()
     records = list(read_records(out))
-    flagged = [r for r in records if r["ambiguous"]]
-    assert flagged, "the toy split has a blind camera, so ambiguous frames must exist"
+    flagged = [r for r in records if r["unseen_defect"]]
+    assert flagged, "the toy split has a blind camera, so unseen-defect frames must exist"
     assert all(r["y"] == 0 and r["passage_y"] == 1 for r in flagged)
     counted = result.frame["all"].n_normal + result.frame["all"].n_anomalous
     assert len(records) - len(flagged) == counted
@@ -230,3 +232,16 @@ def test_peak_distance_grades_a_near_miss_apart_from_a_wild_one():
     # Relative to the object's own size, so the three cameras' scales are comparable.
     assert near["peak_distance_rel"] == pytest.approx(near["peak_distance"] / 40)
     assert peak_at(20, 20)["peak_distance"] == 0.0
+
+
+def test_partitions_do_not_share_a_dump_directory():
+    """A val dump must not land on top of the test dump it is meant to calibrate against.
+
+    Both live inside the same run directory, next to one ``result.json`` that describes the
+    test pass only. Sharing a path would leave a two-passage val dump under a test result —
+    which reproduces nothing, and looks like a finding rather than like a clobbered file.
+    """
+    assert predictions_dirname("test") == PREDICTIONS_DIRNAME
+    others = {predictions_dirname(p) for p in ("train", "val")}
+    assert PREDICTIONS_DIRNAME not in others
+    assert len(others) == 2

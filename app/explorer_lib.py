@@ -19,6 +19,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from conveyorad.evaluate import DEFAULT_POOLING
 from conveyorad.predictions import (
     PREDICTIONS_DIRNAME,
     load_frame,
@@ -29,9 +30,45 @@ from conveyorad.predictions import (
 #: Run directories scanned by default, in order. ``runs_nocal`` is a second experiment
 #: root rather than a special case: any directory holding ``{method}/{split}/{unit}/`` may
 #: be added, and runs from different roots are told apart by the root's name.
-DEFAULT_RUN_ROOTS = ("outputs/runs", "outputs/runs_nocal")
+DEFAULT_RUN_ROOTS = ("outputs/runs", "outputs/runs_nocal", "outputs/runs_phase2")
 
 HEADLINE_METRICS = ("frame_auroc", "pixel_auroc", "pro", "passage_auroc")
+
+#: Whole-pipeline cost columns (README §7), from the GPU measurement when there is one.
+COST_METRICS = ("latency_ms", "latency_p95_ms", "fps", "gpu_mb", "rss_mb", "params_m")
+
+#: 3 cameras x 15 fps, for results that predate storing the budget alongside their cost.
+REALTIME_SECONDS_PER_FRAME = 1.0 / 45.0
+
+
+def cost_columns(result: dict) -> dict:
+    """The leaderboard's cost cells for one run: GPU if measured, else CPU, else blanks.
+
+    One device per row, because latency is only comparable on the same device; the full
+    per-device table is in each run's ``result.md``.
+    """
+    cost = result.get("cost") or {}
+    devices = {k: v for k, v in cost.items() if isinstance(v, dict)}
+    chosen = devices.get("cuda") or devices.get("cpu") or next(iter(devices.values()), None)
+    if chosen is None:
+        return {**dict.fromkeys(COST_METRICS), "device": None, "meets_22ms": None}
+    budget = cost.get("realtime_seconds_per_frame", REALTIME_SECONDS_PER_FRAME)
+
+    def mb(value):
+        return None if value is None else value / 2**20
+
+    params = chosen.get("parameters")
+    return {
+        "latency_ms": chosen["latency_mean_s"] * 1000,
+        "latency_p95_ms": chosen["latency_p95_s"] * 1000,
+        "fps": chosen["throughput_fps"],
+        "gpu_mb": mb(chosen.get("peak_gpu_bytes")),
+        "rss_mb": mb(chosen.get("peak_rss_bytes")),
+        "params_m": None if params is None else params / 1e6,
+        "device": chosen.get("device_name", chosen.get("device")),
+        "meets_22ms": chosen["latency_mean_s"] <= budget,
+    }
+
 
 #: The breakdowns ``result.json`` carries, and where each lives inside it.
 BREAKDOWNS = {
@@ -136,6 +173,8 @@ def headline_table(runs: Sequence[Run]) -> pd.DataFrame:
                 "n_frames": result.get("n_frames"),
                 "pooling": result.get("pooling"),
                 "phase": result.get("phase"),
+                "object_iou": (result.get("segmentation") or {}).get("all", {}).get("iou"),
+                **cost_columns(result),
                 "predictions": run.has_predictions,
             }
         )
@@ -168,7 +207,7 @@ def unit_table(runs: Sequence[Run], pooling: str | None = None) -> pd.DataFrame:
     """Frame / view / passage AUROC side by side — how far pooling carries a method."""
     rows = []
     for run in runs:
-        pool = pooling or run.result.get("pooling", "max")
+        pool = pooling or run.result.get("pooling", DEFAULT_POOLING)
         frame = run.result.get("frame", {}).get("all", {})
         view = (run.result.get("view", {}).get(pool) or {}).get("all", {})
         passage = (run.result.get("passage", {}).get(pool) or {}).get("all", {})
@@ -358,6 +397,30 @@ def normalise(amap: np.ndarray, vmin: float | None = None, vmax: float | None = 
     return np.clip((amap - low) / (high - low), 0, 1).astype(np.float32)
 
 
+def run_scale(frame: pd.DataFrame, quantile: float = 0.5) -> tuple[float, float] | None:
+    """A colour scale shared by every frame of a run, from the dump's stored extremes.
+
+    Each map is quantised per frame, but ``map_vmin``/``map_vmax`` travel with it and
+    :func:`conveyorad.predictions.load_frame` puts it back on the method's own score scale —
+    so the frames *are* comparable, and only a per-frame colour stretch destroys that. This
+    reads the two columns rather than loading a single map.
+
+    The default takes the **median** frame's range rather than the run's extremes, and that
+    is a deliberate trade. This run's per-frame maxima span 0.105 at the 2nd percentile to
+    0.387 at the 98th, so a scale covering the hottest frame renders every ordinary one
+    nearly black — technically honest, useless to look at. On the median range a typical
+    frame uses the whole ramp, colder frames stay dim, and the hottest saturate, which is
+    itself the thing worth seeing. Lower ``quantile`` toward 0 to stop the saturation.
+    """
+    if not {"map_vmin", "map_vmax"} <= set(frame.columns):
+        return None
+    low = pd.to_numeric(frame["map_vmin"], errors="coerce").dropna()
+    high = pd.to_numeric(frame["map_vmax"], errors="coerce").dropna()
+    if low.empty or high.empty:
+        return None
+    return float(low.quantile(quantile)), float(high.quantile(1 - quantile))
+
+
 def mask_outline(mask: np.ndarray, width: int = 2) -> np.ndarray:
     """Boundary pixels of a binary mask, by dilation minus the mask itself."""
     if not mask.any():
@@ -405,6 +468,8 @@ def compose(
     crop_to_object: bool = False,
     peak: tuple[int, int] | None = None,
     width: int = 520,
+    top_ratio: float | None = None,
+    inside_object_only: bool = False,
 ) -> Image.Image:
     """One frame with its anomaly map over it and the ground truth outlined.
 
@@ -412,6 +477,20 @@ def compose(
     transparent and the image underneath remains readable — a flat alpha hides the part and
     makes every map look like a blob. Ground truth is drawn as an outline, never a fill,
     because a filled mask covers the pixels the map is being judged on.
+
+    ``top_ratio`` draws **only** the hottest fraction of the map, and is how to see what an
+    image score is actually made of: Dinomaly's is the mean of the hottest 1 %
+    (``top_ratio=0.01``), so at that setting this shows the score's entire input, which is
+    around 40 of 4 000 object pixels. A defect that lifts a region without owning the single
+    hottest pixel appears here; under a peak marker it does not. The fraction is taken
+    inside the object mask when one is given, since that is the population every metric uses.
+
+    ``inside_object_only`` stops the map being drawn outside the object.
+    :meth:`conveyorad.methods.crop.Crop.paste_back` fills everything beyond the Phase 1 crop
+    window with the crop map's *own minimum* — a per-frame constant that moves as the part
+    enters and leaves, and not a measurement. Under a per-frame scale it is always the
+    minimum and so invisible; against a fixed scale it repaints the background frame to
+    frame, which reads as the map changing when nothing has.
     """
     image = Image.open(image_path).convert("RGB")
     canvas = np.asarray(image).astype(np.float32)
@@ -423,6 +502,13 @@ def compose(
         if truth.ndim == 3:
             truth = truth.any(axis=2)
 
+    obj = None
+    if object_path and Path(object_path).exists():
+        obj = np.asarray(Image.open(object_path).resize((width_px, height), Image.NEAREST))
+        if obj.ndim == 3:
+            obj = obj.any(axis=2)
+        obj = obj > 0
+
     if amap is not None:
         resized = np.asarray(
             Image.fromarray(np.asarray(amap, dtype=np.float32)).resize(
@@ -430,10 +516,20 @@ def compose(
             ),
             dtype=np.float32,
         )
-        strength = normalise(resized, vmin, vmax)
+        inside = obj if obj is not None else np.ones(resized.shape, dtype=bool)
+        low, high = vmin, vmax
+        visible = inside if (inside_object_only or top_ratio) else np.ones_like(inside)
+        if top_ratio and inside.any():
+            # Rescale from the cut so the kept set is coloured across the full ramp; at 1 %
+            # a handful of pixels all sitting at the top of the run's range would otherwise
+            # render as one flat colour.
+            cut = float(np.quantile(resized[inside], 1 - top_ratio))
+            visible = inside & (resized >= cut)
+            low, high = cut, float(resized[inside].max())
+        strength = normalise(resized, low, high)
         rgb = colorize(strength, cmap).astype(np.float32)
-        weight = (alpha * strength)[..., None]
-        canvas = canvas * (1 - weight) + rgb * weight
+        weight = (alpha * strength) * visible
+        canvas = canvas * (1 - weight[..., None]) + rgb * weight[..., None]
 
     if show_truth and truth is not None and truth.any():
         outline = mask_outline(truth, width=max(2, height // 400))
@@ -444,12 +540,7 @@ def compose(
         x = int(peak[1] / amap.shape[1] * width_px)
         canvas = _draw_cross(canvas, y, x, size=max(8, height // 60))
 
-    box = None
-    if crop_to_object and object_path and Path(object_path).exists():
-        obj = np.asarray(Image.open(object_path))
-        if obj.ndim == 3:
-            obj = obj.any(axis=2)
-        box = bbox_of(obj > 0)
+    box = bbox_of(obj) if (crop_to_object and obj is not None) else None
 
     out = Image.fromarray(canvas.clip(0, 255).astype(np.uint8))
     if box is not None:
@@ -548,6 +639,167 @@ def frame_paths(record: dict, dataset_root: str | Path) -> dict:
 
 def heatmap_for(predictions_dir: str | Path, record: dict) -> np.ndarray | None:
     return load_frame(predictions_dir, record)
+
+
+# ------------------------------------------------------------------ segmenter errors
+
+#: Where ``train_segmenter.py`` / ``dump_segmentation.py`` put per-frame segmentation dumps.
+DEFAULT_SEGMENTER_ROOTS = ("outputs/segmenters",)
+
+#: The ways a Phase 2 segmenter can be wrong about a frame, worst first. A missed object
+#: leaves the frame unscored, a phantom one scores whatever the crop lands on, and a low IoU
+#: moves the crop — which of the three it was decides what the anomaly model saw.
+SEGMENTATION_ERRORS = ("missed object", "phantom object", "low IoU")
+
+#: Fill colours of :func:`segmentation_overlay`.
+SEGMENTATION_COLOURS = {
+    "agreed": (0, 200, 120),
+    "missed": (40, 120, 255),
+    "extra": (255, 50, 50),
+}
+
+
+@dataclass
+class SegmenterDump:
+    id: str
+    directory: Path
+    split: str
+    variant: str
+    partition: str
+
+
+def discover_segmenter_dumps(roots: Iterable[str | Path]) -> list[SegmenterDump]:
+    """Every ``{split}/{variant}/frames-{partition}/segmentation.jsonl`` under ``roots``."""
+    from conveyorad.segmentation import SEGMENTATION_RECORDS_FILE
+
+    dumps = []
+    for raw in roots:
+        root = Path(raw).expanduser()
+        if not root.is_dir():
+            continue
+        for path in sorted(root.rglob(f"frames-*/{SEGMENTATION_RECORDS_FILE}")):
+            directory = path.parent
+            checkpoint = directory.parent.relative_to(root).parts
+            partition = directory.name.removeprefix("frames-")
+            dumps.append(
+                SegmenterDump(
+                    id=f"{'/'.join(checkpoint)} · {partition}",
+                    directory=directory,
+                    split=checkpoint[0] if checkpoint else "?",
+                    variant="/".join(checkpoint[1:]) or "?",
+                    partition=partition,
+                )
+            )
+    return dumps
+
+
+def segmentation_frame(directory: str | Path) -> pd.DataFrame:
+    from conveyorad.segmentation import read_segmentation_records
+
+    frame = pd.DataFrame(read_segmentation_records(directory))
+    if frame.empty:
+        return frame
+    frame["iou"] = pd.to_numeric(frame["iou"], errors="coerce")
+    return frame
+
+
+def label_segmentation_errors(frame: pd.DataFrame, iou_threshold: float) -> pd.DataFrame:
+    """Add ``error``: one of :data:`SEGMENTATION_ERRORS`, or ``ok``.
+
+    An object that is both in view and predicted present is a low-IoU error below the
+    threshold. A frame with nothing in view and nothing predicted has no IoU and is ``ok``.
+    """
+    out = frame.copy()
+    in_view, present = out["object_in_view"].astype(bool), out["predicted_present"].astype(bool)
+    out["error"] = np.select(
+        [
+            in_view & ~present,
+            ~in_view & present,
+            in_view & present & (out["iou"].fillna(0) < iou_threshold),
+        ],
+        list(SEGMENTATION_ERRORS),
+        default="ok",
+    )
+    return out
+
+
+def segmentation_errors(frame: pd.DataFrame, kinds: Sequence[str]) -> pd.DataFrame:
+    """The error frames of ``kinds``, worst first: by kind, then by IoU."""
+    errors = frame[frame["error"].isin(kinds)].copy()
+    errors["_rank"] = errors["error"].map({k: i for i, k in enumerate(SEGMENTATION_ERRORS)})
+    return errors.sort_values(["_rank", "iou"], na_position="first").drop(columns="_rank")
+
+
+def passage_error_table(frame: pd.DataFrame) -> pd.DataFrame:
+    """One row per passage: error frames per camera and the worst IoU, most errors first."""
+    if frame.empty:
+        return pd.DataFrame()
+    errors = frame.assign(is_error=frame["error"] != "ok")
+    counts = errors.pivot_table(
+        index="passage", columns="camera", values="is_error", aggfunc="sum", fill_value=0
+    )
+    counts.columns = [f"errors {c}" for c in counts.columns]
+    summary = errors.groupby("passage").agg(
+        condition=("condition", "first"),
+        label=("passage_label", "first"),
+        frames=("id", "size"),
+        errors=("is_error", "sum"),
+        worst_iou=("iou", "min"),
+    )
+    table = summary.join(counts).reset_index()
+    return table.sort_values(["errors", "worst_iou"], ascending=[False, True])
+
+
+def segmentation_overlay(
+    image_path: str | Path,
+    predicted_path: str | Path | None,
+    reference_path: str | Path | None,
+    *,
+    alpha: float = 0.5,
+    width: int = 520,
+    crop: bool = False,
+) -> Image.Image:
+    """One frame with the predicted mask compared, pixel by pixel, to the reference.
+
+    Green where both agree, blue where the reference has the part and the prediction does
+    not (missed), red where the prediction claims pixels the reference does not (extra).
+    ``crop`` zooms on both masks together, so a phantom object far from the part stays in
+    the picture.
+    """
+    with Image.open(image_path) as image:
+        # DCT-scaled decode: three 4.5 Mpx JPEGs per slider step is otherwise slow.
+        target = width * (4 if crop else 1)
+        image.draft("RGB", (target, max(1, round(image.height * target / image.width))))
+        image = image.convert("RGB")
+        canvas = np.asarray(image).astype(np.float32)
+    height, width_px = canvas.shape[:2]
+
+    def load(path) -> np.ndarray:
+        if path is None or not Path(path).exists():
+            return np.zeros((height, width_px), dtype=bool)
+        with Image.open(path) as mask:
+            arr = np.asarray(mask.convert("L").resize((width_px, height), Image.NEAREST)) > 0
+        return arr
+
+    predicted, reference = load(predicted_path), load(reference_path)
+    colours = SEGMENTATION_COLOURS
+    for region, colour in (
+        (predicted & reference, colours["agreed"]),
+        (reference & ~predicted, colours["missed"]),
+        (predicted & ~reference, colours["extra"]),
+    ):
+        if region.any():
+            canvas[region] = canvas[region] * (1 - alpha) + np.array(colour, np.float32) * alpha
+    outline = mask_outline(reference, width=max(1, height // 500))
+    canvas[outline] = (255.0, 255.0, 255.0)
+
+    out = Image.fromarray(canvas.clip(0, 255).astype(np.uint8))
+    box = bbox_of(predicted | reference, pad=0.3) if crop else None
+    if box is not None:
+        out = out.crop(box)
+    if out.width != width:
+        out = out.resize((width, max(1, round(out.height * width / out.width))))
+    return out
 
 
 def dump_meta(predictions_dir: str | Path) -> dict:

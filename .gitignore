@@ -9,8 +9,9 @@ __pycache__/
 .ruff_cache/
 
 # Data + outputs
-data/
+/data
 outputs/
 manifest*.json
 manifest*.parquet
 .streamlit/
+/paper/

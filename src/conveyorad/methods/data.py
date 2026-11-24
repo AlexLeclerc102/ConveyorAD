@@ -54,6 +54,18 @@ def cache_tag(*, image_size: int, crop: Crop | None) -> str:
     return "-".join(parts)
 
 
+def _fresh(cached: Path, *sources: Path | None) -> bool:
+    """Whether ``cached`` exists and is newer than every source file it was built from.
+
+    The cache is keyed by frame, not by content, so without this a mask repaired in the
+    dataset would keep serving the crop computed from the old one.
+    """
+    if not cached.exists():
+        return False
+    built = cached.stat().st_mtime
+    return all(s is None or not s.exists() or s.stat().st_mtime <= built for s in sources)
+
+
 def load_rgb(frame: Frame) -> np.ndarray:
     from PIL import Image
 
@@ -107,7 +119,8 @@ class Preprocessor:
 
     def image(self, frame: Frame, mask: np.ndarray | None = None) -> np.ndarray:
         path = self._cache_path(frame)
-        if path is not None and path.exists():
+        # The crop is centred on the object mask, so a repaired `_bg.png` stales it too.
+        if path is not None and _fresh(path, frame.image, frame.object_mask):
             try:
                 return np.load(path)
             except (ValueError, OSError):  # truncated by an interrupted run; just redo it
@@ -145,7 +158,7 @@ class Preprocessor:
         than to decode.
         """
         path = self._object_mask_cache_path(frame)
-        if path is not None and path.exists():
+        if path is not None and _fresh(path, frame.object_mask):
             try:
                 with np.load(path) as doc:
                     packed, shape = doc["packed"], tuple(int(v) for v in doc["shape"])
@@ -220,8 +233,10 @@ class FrameDataset:
         import torch
 
         frame = self.frames[i]
-        needs_mask = self.pre.crop is not None or self.with_masks
-        obj = self.pre.object_mask(frame) if needs_mask else None
+        # ``obj`` only feeds ``Preprocessor.image``/``mask`` via ``Crop.apply``, which both
+        # skip it when ``crop`` is None (Phase 2) — so it's pointless (and, on a dataset
+        # with no object mask on disk, an outright crash) to load it outside Phase 1.
+        obj = self.pre.object_mask(frame) if self.pre.crop is not None else None
         image = self.pre.image(frame, obj)
 
         item: dict = {"index": i}

@@ -6,7 +6,7 @@ are opt-in via ``--with-pixels``.
 
 Usage::
 
-    uv run python scripts/build_manifest.py --root ~/buawei/conveyorad_data \
+    uv run python scripts/build_manifest.py --root data \
         --out manifest.json --with-pixels
 """
 
@@ -24,6 +24,7 @@ from conveyorad.index import (
     COCO_CATEGORY_ANOMALY,
     NATIVE_SIZE,
     anomaly_types_of,
+    default_data_root,
     index_dataset,
 )
 
@@ -47,7 +48,7 @@ def _pixel_stats(frame) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default="~/buawei/conveyorad_data")
+    ap.add_argument("--root", default=default_data_root())
     ap.add_argument("--out", default="manifest.json")
     ap.add_argument("--with-pixels", action="store_true", help="decode every mask (slow)")
     args = ap.parse_args()

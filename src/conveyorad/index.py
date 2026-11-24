@@ -12,9 +12,41 @@ normalises that away by exposing ``Passage.part_id is None`` for OK passages.
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+#: The repository checkout this module belongs to (``src/conveyorad/index.py`` -> ``.``).
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: Fallback dataset location, used when ``CONVEYORAD_ROOT`` is unset: ``data/`` at the
+#: root of the checkout (ignored by git; a symlink to the dataset works).
+FALLBACK_DATA_ROOT = REPO_ROOT / "data"
+
+
+def default_data_root() -> Path:
+    """Where the dataset lives: ``CONVEYORAD_ROOT`` if set, else :data:`FALLBACK_DATA_ROOT`.
+
+    Every script's ``--root`` default and both Streamlit apps resolve through here, so the
+    dataset can move without a sweep through fifteen files.
+
+    A **function**, not a module constant: a constant freezes the environment as it was at
+    first import, which silently ignores a ``CONVEYORAD_ROOT`` set afterwards — including
+    by a test, and including by anything that imports this module before configuring itself.
+    """
+    return Path(os.environ.get("CONVEYORAD_ROOT", FALLBACK_DATA_ROOT)).expanduser()
+
+
+def default_reference_root() -> Path:
+    """Where the reference repositories (Dinomaly, EfficientAD, SuperSimpleNet) are checked out.
+
+    ``CONVEYORAD_REFERENCE_ROOT`` if set, else the directory that contains this checkout, so
+    cloning them next to ``conveyorad/`` needs no configuration. Only the parity tests, the
+    MVTec parity script and the EfficientAD teacher-weight lookup read it.
+    """
+    return Path(os.environ.get("CONVEYORAD_REFERENCE_ROOT", REPO_ROOT.parent)).expanduser()
+
 
 CAMERAS = ("camera_0", "camera_1", "camera_2")
 
@@ -59,6 +91,35 @@ DEFECT_CLASSES = {
 #: other part is an independent object. See README §6.2.
 PART_GROUPS = {"1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "7": "7+8", "8": "7+8"}
 
+#: The 14 OK passages are 7 physical connectors, two passes each, keyed by the passage's
+#: ``exp_YYYYMMDD_HHMMSS`` time stamp (Alexandre, 2026-11-10). OK passages carry no
+#: ``part_id`` on disk, so this table is the only record of which passages are one object.
+#: Consecutive in recording order except ``ok6`` / ``ok7``. ``scripts/build_splits.py``
+#: groups the cross-validation folds by it.
+OK_CONNECTORS = {
+    "ok1": ("151743", "151817"),
+    "ok2": ("151834", "151850"),
+    "ok3": ("152044", "152200"),
+    "ok4": ("152310", "152333"),
+    "ok5": ("152353", "152432"),  # nominal + with_background_objects
+    "ok6": ("154203", "154348"),  # closed_shutter x 2
+    "ok7": ("152527", "155644"),  # with_background_objects + inc_speed
+}
+
+#: Whether the connector was turned 180 degrees between its two passes, so that the side
+#: cameras (0 and 2) see the other face on the second pass. Measured from the side-camera
+#: images (each turned pass shows the reversed terminal numbering and the printed label),
+#: not recorded at capture time. The top camera (1) sees the same face either way.
+OK_CONNECTOR_TURNED = {
+    "ok1": True,
+    "ok2": False,
+    "ok3": True,
+    "ok4": True,
+    "ok5": True,
+    "ok6": True,
+    "ok7": False,
+}
+
 #: Non-positional CVAT attributes that must not be mistaken for a type id.
 _NON_TYPE_ATTRS = frozenset({"occluded", "keyframe", "Rotation", "rot90", "rotationnumber"})
 
@@ -97,7 +158,9 @@ class Frame:
 
     stem: str
     image: Path
-    object_mask: Path
+    #: ``None`` only on a frame handed to a Phase 2 pipeline, which may not see the mask —
+    #: see :func:`conveyorad.evaluate.blind`. Every indexed frame has one.
+    object_mask: Path | None
     anomaly_mask: Path | None
     typed_anomaly_mask: Path | None
     overlay: Path | None
@@ -117,7 +180,7 @@ class Frame:
         import numpy as np
         from PIL import Image
 
-        if not self.object_mask.exists():
+        if self.object_mask is None or not self.object_mask.exists():
             return False
         return bool(np.asarray(Image.open(self.object_mask)).any())
 

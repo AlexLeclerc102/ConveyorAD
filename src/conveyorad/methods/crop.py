@@ -24,6 +24,19 @@ Non-object pixels inside the window are deliberately **kept**. Zeroing them leav
 silhouette edge that reconstruction methods rebuild badly and that SuperSimpleNet's
 synthetic anomalies fire on; the object mask is applied to the anomaly *map* instead, at
 scoring time. :class:`Crop` still supports the alternative for the ablation.
+
+**Phase 2: the same window on a predicted mask.** Every method here takes the mask as an
+argument (``mask=``) rather than reading it itself, and a Phase 2 pipeline passes its
+segmenter's prediction there. The window side is still the one calibrated from the
+*reference* masks of the training frames and stored in the checkpoint — training data may
+use the reference masks, only inference may not — so a Phase 1 checkpoint sees the scale it
+was trained on, and the only change is where the window is centred. A mask that is too
+large (a distractor segmented with the part) moves the centre, never the side.
+
+**When no object is predicted**, nothing reaches the crop:
+:class:`conveyorad.methods.pipeline.Pipeline` does not run the anomaly model on such a frame
+(its docstring gives the reasons). :meth:`Crop.window` still falls back to the image centre
+for an empty mask, so that a direct call does not crash.
 """
 
 from __future__ import annotations
@@ -92,11 +105,15 @@ class Crop:
     def window(self, frame: Frame, mask: np.ndarray | None = None) -> tuple[int, int, int]:
         """``(x0, y0, side)`` of the crop for one frame, in native pixels.
 
-        Centred on the object mask's centroid and clamped to the image bounds. Clamped,
-        not shrunk: the side is what keeps the scale constant, so a window that would run
-        off the edge slides back inside instead of getting smaller. If the object is out of
-        view entirely (the 14 frames of §0b), the window falls back to the image centre —
-        Phase 1 drops those frames anyway, but a predictor must not crash on one.
+        Centred on the centre of the mask's bounding box and clamped to the image bounds.
+        Clamped, not shrunk: the side is what keeps the scale constant, so a window that
+        would run off the edge slides back inside instead of getting smaller. If the mask is
+        empty the window falls back to the image centre. Neither phase scores such a frame —
+        Phase 1 drops the 14 of README §6 and a Phase 2 pipeline does not run the anomaly
+        model without an object — so this only keeps a direct call from crashing.
+
+        ``mask`` is the reference mask read from disk when omitted, which only Phase 1 may
+        do; a Phase 2 pipeline always passes its predicted mask.
         """
         camera = frame.image.parent.name
         side = self.side_for(camera)
