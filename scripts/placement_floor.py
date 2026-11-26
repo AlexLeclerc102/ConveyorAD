@@ -25,7 +25,7 @@ differ by placement only, and the dataset has many more of them than parts 7 and
   a condition.
 
 NOK parts were usually turned between passes too (side-camera faces alternate for parts
-2, 4, 7 and 8, TASKS.md 2026-11-10), so the NOK pairs mix turned and not-turned draws, as
+2, 4, 7 and 8), so the NOK pairs mix turned and not-turned draws, as
 the part 7 and part 8 floors of the first table already did.
 
 For each run the defect step is then placed in the distribution of same-condition gaps:

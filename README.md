@@ -14,6 +14,8 @@ hardware-synchronised cameras** (IEEE-1588 / PTP). Passages are recorded under c
 nuisance conditions — reduced lighting, increased belt speed, distractor objects — so that
 robustness can be measured rather than guessed at.
 
+**Data:** [huggingface.co/datasets/ALeclerc/ConveyorAD](https://huggingface.co/datasets/ALeclerc/ConveyorAD) (CC-BY-4.0, ~9.6 GB)
+
 ---
 
 ## 1. Dataset at a glance
@@ -24,10 +26,10 @@ robustness can be measured rather than guessed at.
 | Passages | 46 (14 OK, 32 NOK) |
 | Camera views (passage × camera) | 138 |
 | Frames | 4 629 (1 447 OK, 3 182 NOK) |
-| Cameras | 3, PTP-synchronised (`camera_0`, `camera_1`, `camera_2`) |
+| Cameras | 3 × Basler ace U acA2440-20gc, PTP-synchronised (`camera_0`, `camera_1`, `camera_2`); lenses not recorded |
 | Image resolution | 2456 × 1842, JPEG |
 | Frame rate | 15 fps, identical on all three cameras |
-| Camera calibration | **none recorded** — see §7.4 |
+| Camera calibration | **none recorded**; a calibration and part poses fitted afterwards ship in `geometry/` (paper appendix) — see §7.4 |
 | Physical parts (`part_id`) | 7 `part_id`s over **6 physical objects** — 7 and 8 are the same connector (§6.2) |
 | Annotated anomaly types | 7 distinct ids in use (`2`–`8`; id `1` unused) |
 | Ground truth | per-frame object mask + per-frame anomaly mask + COCO polygons |
@@ -268,8 +270,11 @@ ten times the area of type 7 (corner screw), and type 8 (blot) about five times 
 ## 5. Quick start
 
 ```bash
-git clone <repo-url> conveyorad && cd conveyorad
+git clone https://github.com/AlexLeclerc102/ConveyorAD.git conveyorad && cd conveyorad
 uv sync --extra viz
+
+# Download the dataset (~9.6 GB) from Hugging Face
+hf download ALeclerc/ConveyorAD --repo-type dataset --local-dir conveyorad_data
 
 # Point at the dataset. Every script and both apps read this; the built-in fallback is
 # data/ at the root of the checkout (a symlink works), and `--root` overrides it per command.
@@ -296,6 +301,11 @@ uv run streamlit run app/results_explorer.py
 # Phase 2: which frames the segmenter gets wrong, per frame, for the explorer's
 # "Segmenter errors" page (the three cameras side by side, scrolled through a passage)
 uv run python scripts/dump_segmentation.py
+
+# Geometry appendix (scripts/geometry/): the fitted calibration and poses are in the
+# dataset's geometry/ folder. Scripts that render the part also need the CAD model, which is
+# not redistributed: download Harting 09 20 010 3101's 3D model, export it as OBJ in mm.
+export CONVEYORAD_CAD=/path/to/harting.obj
 
 # Tests
 uv run --extra dev pytest
@@ -1884,10 +1894,10 @@ If you use ConveyorAD, please cite it. GitHub reads [`CITATION.cff`](CITATION.cf
 
 ```bibtex
 @misc{conveyorad2026,
-  title  = {ConveyorAD: Multi-View Video Anomaly Detection on a Conveyor Belt},
+  title  = {ConveyorAD: Multi-View Video Anomaly Detection on a Moving Conveyor Belt},
   author = {Leclerc, Alexandre},
   year   = {2026},
-  url    = {https://github.com/AlexLeclerc102/conveyorad}
+  url    = {https://github.com/AlexLeclerc102/ConveyorAD}
 }
 ```
 

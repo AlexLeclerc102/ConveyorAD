@@ -7,7 +7,7 @@
 
 Watching `outputs/overlay_*.mp4`, the slot detections are not stable: the model does not
 respond to the defect through the whole passage. Two different worlds produce that picture,
-and they call for opposite temporal aggregators (TASKS.md, Phase 5 A0):
+and they call for opposite temporal aggregators:
 
 * the defect is only **in view** for part of the passage — self-occlusion as the part
   translates, glare — which is a property of the dataset, per class and camera; or

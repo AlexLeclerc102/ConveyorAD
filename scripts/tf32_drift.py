@@ -3,7 +3,7 @@
 ``nets.pick_device`` disables cuDNN TF32 because EfficientAD showed a score that depends on
 the shape of the batch it was computed in (2.7e-3 relative, same frame, same weights, batch
 of 6 vs alone) -- see its docstring. That number is EfficientAD's alone; PatchCore,
-SuperSimpleNet and Dinomaly were never measured (TASKS.md, "Tests still owed").
+SuperSimpleNet and Dinomaly had not been measured.
 
 This loads each method's already-trained camera_0 checkpoint from
 ``outputs/runs/{method}/one_class_nominal/per-camera/camera_0`` (no retraining), scores the

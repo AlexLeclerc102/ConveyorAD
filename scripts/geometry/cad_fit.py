@@ -10,10 +10,16 @@ the focal with the best mean IoU wins. The 30 mm height of the part is what sepa
 focal lengths: the top is magnified relative to the plane by d / (d - h).
 
     uv run python scripts/geometry/cad_fit.py outputs/geometry camera_1 --focals 4000 6000 8000
+
+The CAD model is not shipped: download Harting 09 20 010 3101's 3D model from the
+manufacturer, export it as OBJ in millimetres and point ``CONVEYORAD_CAD`` at it (default
+``data/harting.obj``). It matches the part closely but is not certified to be its exact
+reference. Every geometry script that renders the part reads it through ``load_part``.
 """
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -27,13 +33,15 @@ from geo_common import C, affine_between, affine_h, metric_h
 
 from conveyorad.index import default_data_root, index_dataset
 
-OBJ = Path("~/work/code/ConveyorSIM/assets/harting.obj").expanduser()
+OBJ = Path(os.environ.get("CONVEYORAD_CAD", "data/harting.obj")).expanduser()
 BELT_MM, PITCH_MM, RES = 103.0, 35.4, 614.0
 DOWN = 4  # silhouettes compared at 1/4 resolution
 IMG = (2456 // DOWN, 1842 // DOWN)
 
 
 def load_part():
+    if not OBJ.is_file():
+        sys.exit(f"CAD model not found at {OBJ}: set CONVEYORAD_CAD (see this module's docstring)")
     verts, faces = [], []
     for line in OBJ.read_text().splitlines():
         if line.startswith("v "):

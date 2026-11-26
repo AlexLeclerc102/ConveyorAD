@@ -14,4 +14,17 @@ outputs/
 manifest*.json
 manifest*.parquet
 .streamlit/
-/paper/
+# Paper: sources and figures are tracked; build products, backups and notes are not
+/paper/main.pdf
+/paper/*.aux
+/paper/*.bbl
+/paper/*.blg
+/paper/*.fdb_latexmk
+/paper/*.fls
+/paper/*.log
+/paper/*.out
+/paper/*.synctex.gz
+/paper/*.bak_*
+/paper/sections.bak_*/
+/paper/TODO.md
+/paper/draft.md
