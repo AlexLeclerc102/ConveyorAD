@@ -1,0 +1,333 @@
+\section{Results}
+\label{sec:results}
+
+Four reference methods are run on the four splits: all four on the two one-class splits,
+and SuperSimpleNet, the only one with a supervised mode, on the two supervised ones. Unless
+a table says otherwise the numbers are Phase~1, cross-validated over the normal connectors
+(\cref{sec:protocol-splits}), with the mean as frame pooler. Each cell is given for the
+method's own frame score and for object-top1 (\cref{sec:protocol-units}).
+All four are reimplemented in one harness, with tensors checked against the authors' reference
+modules; trained on the 15 categories of MVTec~AD~\cite{bergmann2019mvtec}, they reach a mean
+image AUROC within 0.006 of the published one (PatchCore 0.986 against 0.991, EfficientAD 0.987
+against 0.990, SuperSimpleNet 0.977 against 0.983, Dinomaly 0.997 against 0.996).
+
+\subsection{One camera at a time}
+\label{sec:results-percamera}
+
+\begin{table*}[t]
+\centering\small
+\caption{Per-camera protocol, Phase~1, cross-validated, mean of the three cameras. View
+AUROC: left of the slash the method's own frame score, right object-top1. Frame AUROC with
+the method's own score, in its two readings (\cref{sec:protocol-units}): \emph{all}, every
+frame without a visible defect counts as normal; \emph{OK parts}, only the frames of normal
+passages do. Per-camera values, intervals and folds are in \cref{tab:appendix-percamera}.}
+\label{tab:percamera}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lccc@{\hskip 14pt}ccc}
+\toprule
+ & \multicolumn{3}{c}{\cls{oc\_nominal}} & \multicolumn{3}{c}{\cls{oc\_all}} \\
+method & view & frame, all & frame, OK parts & view & frame, all & frame, OK parts \\
+\midrule
+Dinomaly       & 0.979 / 0.972 & 0.803 & 0.972 & 0.987 / 0.981 & 0.821 & 0.983 \\
+EfficientAD    & 0.903 / 0.922 & 0.760 & 0.864 & 0.907 / 0.922 & 0.781 & 0.891 \\
+PatchCore      & 0.879 / 0.905 & 0.721 & 0.843 & 0.872 / 0.912 & 0.729 & 0.837 \\
+SuperSimpleNet & 0.786 / 0.904 & 0.754 & 0.781 & 0.765 / 0.911 & 0.754 & 0.772 \\
+\midrule
+ & \multicolumn{3}{c}{\cls{sup\_nominal}} & \multicolumn{3}{c}{\cls{sup\_all}} \\
+\midrule
+SuperSimpleNet & 0.853 / 0.870 & 0.829 & -- & 0.957 / 0.937 & 0.864 & -- \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Dinomaly leads on every camera, and the upper end of its interval is 1.00 on all three
+(\cref{tab:percamera}). For the three other methods \cls{camera\_2} is the hard view
+(PatchCore 0.78, EfficientAD 0.81, SuperSimpleNet 0.70 on \cls{one\_class\_nominal}, with
+intervals 0.3 to 0.45 wide); for PatchCore and EfficientAD \cls{camera\_1}, which looks at
+the part from above, is the best one (0.99 and 0.97). Training on every condition does not change a one-class model's
+view AUROC by more than its interval, for any of the four.
+
+The folds are not equally hard, and the reason is a condition rather than a connector. The
+fold that tests connectors ok3 and ok5 is the lowest for PatchCore, EfficientAD and
+SuperSimpleNet on \cls{camera\_0} (PatchCore 0.67 against 0.91--0.95 on the three others)
+and in their fused passage score. One passage does it: the
+\cls{with\_background\_objects} pass of ok5, which those three methods score above 84 to
+100\,\% of the defective views on \cls{camera\_0}, with the reference mask and whether or
+not distractors were in the training conditions. The same connector's \cls{nominal} pass is
+unremarkable. On \cls{camera\_2} the normal passes that outrank defective views are mostly
+the two with distractors and the two under \cls{closed\_shutter}. So what
+\cref{tab:percamera} shows for the three weaker methods is largely false alarms on normal
+parts under a nuisance condition; Dinomaly ranks every one of those passes below 89\,\% or
+more of the defective views on every camera.
+
+At the frame unit the reading matters more than the method (\cref{tab:percamera}). With
+every frame that does not show a defect counted as normal, the one-class methods are between
+0.72 and 0.82 (0.68 to 0.86 camera by camera); against normal parts only, Dinomaly reaches
+0.97 and 0.98 and the spread between methods more than doubles. The difference is the
+response to defective parts of \cref{sec:maps-identity}. Whether the part is cut by the image
+border does not matter: about half the frames are, and leaving them out moves the OK-parts
+reading by at most 0.014 for any method.
+
+\subsection{Three cameras}
+\label{sec:results-multiview}
+
+\begin{table*}[t]
+\centering\small
+\caption{Multi-view protocols, Phase~1, cross-validated passage AUROC with its 95\,\% interval
+(14 normal and 20 defective passages). \emph{own}: the method's frame score; \emph{top1}:
+object-top1. \emph{Fused}: three per-camera models, frame scores pooled over the passage;
+\emph{joint}: one model on the frames of all three cameras.}
+\label{tab:fused}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llcc@{\hskip 14pt}cc}
+\toprule
+ & & \multicolumn{2}{c}{\cls{oc\_nominal}} & \multicolumn{2}{c}{\cls{oc\_all}} \\
+method & score & fused & joint & fused & joint \\
+\midrule
+Dinomaly       & own  & 1.000 & 1.000 & 1.000 & 1.000 \\
+               & top1 & 1.000 & 1.000 & 1.000 & 1.000 \\
+EfficientAD    & own  & 0.986 [0.94, 1.00] & 0.975 [0.91, 1.00] & 0.996 [0.98, 1.00] & 0.982 [0.93, 1.00] \\
+               & top1 & 1.000 & 0.986 [0.95, 1.00] & 1.000 & 1.000 \\
+PatchCore      & own  & 0.936 [0.84, 1.00] & 0.954 [0.87, 1.00] & 0.929 [0.82, 1.00] & 0.950 [0.87, 1.00] \\
+               & top1 & 0.979 [0.93, 1.00] & 0.982 [0.94, 1.00] & 0.982 [0.94, 1.00] & 0.986 [0.95, 1.00] \\
+SuperSimpleNet & own  & 0.818 [0.65, 0.97] & 0.800 [0.63, 0.98] & 0.771 [0.61, 0.93] & 0.768 [0.60, 0.93] \\
+               & top1 & 0.989 [0.96, 1.00] & 0.975 [0.92, 1.00] & 0.989 [0.95, 1.00] & 1.000 \\
+\midrule
+ & & \multicolumn{2}{c}{\cls{sup\_nominal}} & \multicolumn{2}{c}{\cls{sup\_all}} \\
+\midrule
+SuperSimpleNet & own  & 0.871 [0.71, 1.00] & 0.993 [0.97, 1.00] & 1.000 & 1.000 \\
+               & top1 & 0.914 [0.80, 0.99] & 0.957 [0.89, 1.00] & 0.971 [0.91, 1.00] & 1.000 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{Fused.} With the three cameras pooled, Dinomaly ranks every defective passage
+above every normal one in every fold, on both splits, with both frame scores and in both
+multi-view protocols (\cref{tab:fused}). How much of that ranking is the defect is the
+subject of \cref{sec:maps-identity}: a defective part scores high even in the frames that do
+not show its defect, so a passage AUROC of 1.000 says that the defective parts are told
+apart from the normal ones, not that each defect is found. What still separates the methods
+is the frame unit above and the per-class breakdown below.
+
+\paragraph{The frame score.} Replacing each method's own frame score by object-top1 moves
+SuperSimpleNet from 0.82 to 0.99 and from 0.77 to 0.99, PatchCore from 0.94 to 0.98 and from
+0.93 to 0.98, and EfficientAD to 1.000, with the same checkpoints and no camera geometry.
+After it, the four methods are at most 0.021 apart at the passage unit. It does not
+raise the frame AUROC (Dinomaly 0.797 to 0.765 on \cls{one\_class\_nominal}; the three others
+within their spread over folds). The reason it works is the subject of
+\cref{sec:maps-spatial}: a maximum is captured by the map's permanent hot spots, a
+classification head sees the whole crop and reads the map only through its maximum and mean, and a mean over the top 1\,\% of the object is
+sensitive to area within the tail. Object-top1 was chosen in an offline study on the fixed
+splits, whose defective passages are those of the folds (\cref{sec:limitations}); the gain is an
+observation on this data, not a validated method.
+
+\begin{table}[t]
+\centering\small
+\caption{Fused protocol beyond the AUROC (\cref{sec:protocol-metrics}). \emph{sep}: folds in
+which every defective passage scores above every normal one; \emph{miss}: defective passages
+at or below the fold's highest normal test passage, out of 80. At a threshold set on the
+fold's validation connector: \emph{FA}, normal passages above it, out of 14; \emph{vmiss},
+defective passages at or below it, out of 80.}
+\label{tab:operating}
+\setlength{\tabcolsep}{3pt}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{llcccc@{\hskip 8pt}cccc}
+\toprule
+ & & \multicolumn{4}{c}{\cls{oc\_nominal}} & \multicolumn{4}{c}{\cls{oc\_all}} \\
+method & score & sep & miss & FA & vmiss & sep & miss & FA & vmiss \\
+\midrule
+Dinomaly       & own  & 4/4 & 0  & 4 & 0 & 4/4 & 0  & 5 & 0  \\
+               & top1 & 4/4 & 0  & 4 & 0 & 4/4 & 0  & 5 & 0  \\
+EfficientAD    & own  & 3/4 & 4  & 7 & 1 & 3/4 & 1  & 5 & 0  \\
+               & top1 & 4/4 & 0  & 7 & 0 & 4/4 & 0  & 6 & 0  \\
+PatchCore      & own  & 0/4 & 16 & 5 & 3 & 0/4 & 15 & 6 & 2  \\
+               & top1 & 2/4 & 6  & 5 & 2 & 3/4 & 4  & 5 & 2  \\
+SuperSimpleNet & own  & 0/4 & 40 & 7 & 8 & 0/4 & 43 & 7 & 10 \\
+               & top1 & 2/4 & 3  & 8 & 1 & 3/4 & 3  & 8 & 1  \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\paragraph{Ranked is not thresholded.} \Cref{tab:operating} reads the same fused scores
+without the rank. Dinomaly's separation has room: its margin is between 0.18 and 0.55 of the
+distance between the two groups' medians in every fold. The misses at zero false alarm
+spread the methods that the AUROC had brought together: with their own frame score PatchCore
+leaves 16 and 15 defective passages out of 80 below a normal one and SuperSimpleNet 40 and
+43; with object-top1, 6 and 4, and 3 and 3. A threshold fixed beforehand is another matter.
+Set on the one validation connector of each fold, it misses no defective passage for Dinomaly
+and raises 4 false alarms out of 14 normal passages on \cls{one\_class\_nominal} and 5 on
+\cls{one\_class\_all\_conditions}; every method has between 4 and 8, and the weaker ones
+also miss up to 10 defective passages out of 80 with their own frame score. Dinomaly's include two
+\cls{nominal} passages of other connectors, so a change of condition does not explain them
+all: the two passes of one known-good connector do not bound the scores of the others. A line
+would calibrate on several known-good parts, and the ranking this dataset saturates is the
+easier half of the problem.
+
+\paragraph{Joint.} One model trained on the frames of all three cameras lands within the
+intervals of the fused protocol in every cell (\cref{tab:fused}). Neither protocol leads for
+every method: over the three training seeds and two splits, joint is above fused for
+PatchCore in five of the six cases and below it for EfficientAD in all six.
+
+\paragraph{Supervision.} With the defective frames of parts~1, 4 and~5 in training as well,
+SuperSimpleNet reaches 1.000 on \cls{supervised\_all}, fused and joint, with its own score;
+object-top1 lowers the fused one to 0.971: when the classification head has seen defects, the
+head is the better score. \cls{supervised\_nominal}, whose defective training frames are
+\cls{nominal} only, is weaker and less stable (two folds at 0.76 and 0.79 in the fused
+protocol). The two folds are those of the cluttered normal passes of ok5 and ok7: each of
+the three per-camera models scores them above most defective views, while the joint model,
+trained on the three cameras at once, ranks them below all but one defective passage
+(0.993). Its view AUROC is below that of the same method trained one-class and scored
+with object-top1 (0.853 against 0.904, \cref{tab:percamera}). Counting every normal frame,
+\cls{supervised\_all} gives the highest single-camera frame AUROCs of the grid, 0.887 on
+\cls{camera\_0} and 0.885 on \cls{camera\_2}. Its validation holds defective passages, so
+\cref{tab:operating} has no row for it.
+
+\subsection{Conditions and defect classes}
+\label{sec:results-classes}
+
+\begin{table}[t]
+\centering\small
+\caption{Frame AUROC by defect class, per-camera protocol, Phase~1, mean over folds and
+cameras, method's own frame score. Each class is one physical part in the test set.}
+\label{tab:classes}
+\setlength{\tabcolsep}{3pt}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{lccc@{\hskip 8pt}ccc}
+\toprule
+ & \multicolumn{3}{c}{\cls{oc\_nominal}} & \multicolumn{3}{c}{\cls{oc\_all}} \\
+method & slot & ink & screw & slot & ink & screw \\
+\midrule
+Dinomaly       & 0.725 & 0.823 & 0.888 & 0.757 & 0.842 & 0.886 \\
+EfficientAD    & 0.707 & 0.762 & 0.821 & 0.739 & 0.796 & 0.817 \\
+PatchCore      & 0.663 & 0.755 & 0.763 & 0.669 & 0.768 & 0.769 \\
+SuperSimpleNet & 0.723 & 0.702 & 0.836 & 0.714 & 0.743 & 0.811 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\begin{table}[t]
+\centering\small
+\caption{Frame AUROC by condition, same runs as \cref{tab:classes},
+\cls{one\_class\_nominal}. \cls{half\_closed\_shutter} has no normal passage: its normal
+frames are those of defective passages in which the defect is out of view.}
+\label{tab:conditions-results}
+\setlength{\tabcolsep}{3pt}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{lccccc}
+\toprule
+method & nominal & half-cl. & closed & speed & clutter \\
+\midrule
+Dinomaly       & 0.798 & 0.564 & 0.949 & 0.842 & 0.779 \\
+EfficientAD    & 0.778 & 0.564 & 0.747 & 0.926 & 0.745 \\
+PatchCore      & 0.724 & 0.492 & 0.781 & 0.744 & 0.761 \\
+SuperSimpleNet & 0.779 & 0.795 & 0.861 & 0.894 & 0.881 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\cls{broken\_terminal\_slot} is the weakest class for Dinomaly, EfficientAD and PatchCore on
+both splits, by 0.06 to 0.10 below the next one (\cref{tab:classes}); for SuperSimpleNet it
+is \cls{ink\_mark} on \cls{one\_class\_nominal} and the slot on the other split. The missing
+screw is the best-detected class for all four. By condition (\cref{tab:conditions-results}),
+the nuisance conditions are not uniformly harder than \cls{nominal} at the frame unit:
+\cls{closed\_shutter} and the speed-up are above it for three methods each. The lowest
+condition is \cls{half\_closed\_shutter} for Dinomaly, EfficientAD and PatchCore, near
+chance, a number with no normal passage behind it; SuperSimpleNet's lowest is \cls{nominal}
+itself. Object-top1 lowers the frame AUROC under
+\cls{with\_background\_objects} for all four (Dinomaly 0.779 to 0.677): what it gains at
+the passage unit it does not gain frame by frame.
+
+Each defect class is carried by one physical part in the test set
+(\cref{sec:limitations}), so this breakdown is by part as much as by class.
+
+\subsection{Phase 2: the predicted mask}
+\label{sec:results-phase2}
+
+Phase~2 puts a segmenter in front of the Phase~1 checkpoints, one segmenter per fold, trained
+on that fold's training frames. The comparison is paired: the same frames and the same anomaly
+models, with the reference mask or the predicted one.
+
+\begin{table*}[t]
+\centering\small
+\caption{Phase~2 on the folds: reference mask $\to$ predicted mask, method's own frame score.
+View AUROC is the mean of the three cameras; passage AUROC is the fused protocol.}
+\label{tab:phase2}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llcccc}
+\toprule
+split & unit & Dinomaly & Eff.AD & PatchCore & SSN \\
+\midrule
+\cls{oc\_nominal} & view    & .979$\to$.856 & .903$\to$.814 & .879$\to$.801 & .786$\to$.783 \\
+                  & passage & 1.00$\to$.864 & .986$\to$.857 & .936$\to$.846 & .818$\to$.814 \\
+\cls{oc\_all}     & view    & .987$\to$.961 & .907$\to$.875 & .872$\to$.831 & .765$\to$.760 \\
+                  & passage & 1.00$\to$.964 & .996$\to$.932 & .929$\to$.893 & .771$\to$.768 \\
+\cls{sup\_nominal} & view   & & & & .853$\to$.838 \\
+\cls{sup\_all}     & view   & & & & .957$\to$.956 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{The gap is the segmenter's.} Running the Phase~2 pipeline with the reference masks
+reproduces Phase~1 on every result, so the differences in \cref{tab:phase2} are segmentation
+error and nothing else.
+
+\paragraph{Distractors decide.} The loss is concentrated in two folds, the two that test a
+normal pass with \cls{with\_background\_objects} (connectors ok5 and ok7). With a segmenter
+trained on \cls{nominal} passages only, that pass scores above all or all but one of the 20
+defective passages, for every method, and each of the two folds falls to a fused passage
+AUROC of 0.75 or 0.76 with object-top1 for all four methods (0.70 to 0.75 for PatchCore and
+SuperSimpleNet with their own score); the two other folds stay within 0.03 of Phase~1. For
+Dinomaly (joint), the two passes go from 0.089 and 0.103 in Phase~1 to 0.281 and 0.317, where
+the defective median is about 0.14. A segmenter that has seen distractors removes the failure
+on one of the two passes only. Trained with ok5's cluttered pass, it handles ok7's (EfficientAD
+0.140, against 0.137 in Phase~1); trained with ok7's, it still lets ok5's through (0.331,
+against 0.122), and that fold stays below 0.80 for the three other methods; Dinomaly falls there to 0.875 (0.800 with object-top1), its only fold below 1.000 on that split. One cluttered scene in
+training does not cover another. The segmenter's IoU against the reference mask, averaged over
+folds and cameras, shows where the error comes from: trained on \cls{nominal} passages only,
+it keeps 0.967--0.972 under both lighting conditions and the speed-up and falls to 0.66 under
+\cls{with\_background\_objects}; trained on every condition, it holds 0.957 there. Adding
+defective frames does not change this: 0.70 on \cls{supervised\_nominal} and 0.959 on
+\cls{supervised\_all}.
+
+\paragraph{Rankings.} The stronger methods lose more (view AUROC: Dinomaly $-0.123$,
+EfficientAD $-0.089$, PatchCore $-0.078$, SuperSimpleNet $-0.003$ on
+\cls{one\_class\_nominal}), so a ranking made with the reference mask overstates the gaps a
+deployed pipeline shows when its segmenter is weak.
+
+\subsection{Cost}
+\label{sec:results-cost}
+
+No pipeline meets the 22~ms budget in either phase (\cref{tab:cost}). In Phase~1 the four
+methods take 42 to 56~ms per frame at batch size~1 on a laptop GPU, decode to score and map;
+the segmenter of Phase~2 adds 3.2~M parameters and 5 to 10~ms (25~ms for SuperSimpleNet).
+Memory is not the constraint at inference, at most 1.2~GB of GPU memory; at training,
+SuperSimpleNet and Dinomaly need about 10~GB.
+
+\begin{table}[t]
+\centering\small
+\caption{Inference cost of the whole pipeline (JPEG decode to score and native-resolution map),
+\cls{camera\_0}, \cls{oc\_nominal}, one laptop GPU (RTX PRO 4000 Blackwell), fresh process.
+Latency at batch size~1, mean / p95; throughput at batch size~8; GPU memory at inference
+peak, and at training (allocated). The budget is 22~ms per frame. Training time: mean $\pm$ sd
+over the twelve per-camera fits of the four folds (segmenter: four fits), one run each, all
+on the same laptop GPU; the sd is run-to-run variation on that GPU.}
+\label{tab:cost}
+\setlength{\tabcolsep}{3pt}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{lccccccc}
+\toprule
+ & \multicolumn{2}{c}{latency (ms)} & & & & \multicolumn{2}{c}{train} \\
+method & Phase~1 & Phase~2 & fps & GPU (GB) & params (M) & GPU (GB) & time (min) \\
+\midrule
+PatchCore      & 46.6 / 72.3 & 52.0 / 77.2  & 24.5 & 0.5 & 24.9  & 0.5  & 0.12 $\pm$ 0.04 \\
+EfficientAD    & 41.7 / 42.5 & 50.8 / 53.7  & 24.5 & 0.7 & 8.1   & 0.7  & 21.5 $\pm$ 2.7 \\
+SuperSimpleNet & 52.2 / 77.2 & 77.6 / 104.3 & 20.2 & 1.1 & 33.7  & 10.3 & 12.5 $\pm$ 2.0 \\
+Dinomaly       & 55.9 / 59.0 & 65.8 / 67.6  & 17.1 & 1.2 & 147.6 & 9.0  & 73.9 $\pm$ 3.0 \\
+segmenter      & --          & +5 to +25    & --   & --  & 3.2   & 2.8  & 6.5 $\pm$ 0.6 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}

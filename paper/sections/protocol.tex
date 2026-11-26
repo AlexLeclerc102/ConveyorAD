@@ -1,0 +1,174 @@
+\section{Benchmark protocol}
+\label{sec:protocol}
+
+\subsection{Splits}
+\label{sec:protocol-splits}
+
+\paragraph{Grouping.} A split must never place two passages of one physical object on
+opposite sides, or the same physical defect (or the same normal connector) is learned
+in training and scored in test. Defective passages are grouped by part (parts~7 and~8
+together), normal passages by connector. The grouping is not free on the defective side:
+each nuisance condition exists for one part only (\cref{tab:conditions}), and a condition can
+be evaluated only if its part is in test. The test set therefore has to contain part~3 (the
+only source of \cls{half\_closed\_shutter} and \cls{with\_background\_objects}), parts~7+8
+(\cls{inc\_speed}) and one of parts~2 or~4 (\cls{closed\_shutter}). We fix the defective test
+side to parts $\{2, 3, 7{+}8\}$, 20 passages, and leave parts $\{1, 4, 5\}$ eligible for
+training. This keeps part~4's broken slots in training, so \cls{broken\_terminal\_slot} is a
+seen class on an unseen object, and \cls{ink\_mark} (parts~7 and~8 only) is a class no
+training set contains. It also means that each defect class is tested on one physical
+object (screws on part~2, slots on part~3, ink on parts~7+8), so a per-class result is
+a per-part result (\cref{sec:limitations}).
+
+\paragraph{Supervision regimes.} Four splits share that test side and differ only in what
+training carries: \cls{one\_class\_nominal} (normal passages under \cls{nominal} only),
+\cls{one\_class\_all\_conditions} (normal passages under every condition that has them),
+\cls{supervised\_nominal} and \cls{supervised\_all} (the same, plus the defective passages of
+parts $\{1, 4, 5\}$ under the corresponding conditions); tables abbreviate them \cls{oc\_nominal},
+\cls{oc\_all}, \cls{sup\_nominal} and \cls{sup\_all}. A one-class split sees no defective
+frame anywhere, validation included: AUROC, AP and PRO need no threshold, and an operating
+point, where one is wanted, is a percentile of the normal validation scores. The supervised
+splits validate on one defective passage of each of parts~1 and~4 as well.
+
+\paragraph{Cross-validation over the normal connectors.} Seven normal connectors are too few
+to set five aside for good, and a single fixed split makes the passage-level AUROC a
+statistic over $5\times20$ pairs. We therefore rotate the normal connectors through the test
+set in four folds: each fold holds one or two connectors out for test and one for
+validation, and trains on the rest, filtered by the split's conditions. Every normal passage
+is scored exactly once, by a model that never saw its connector (14 normal test passages
+instead of five), while each fold keeps the base training size (five nominal passages, four
+in one fold). The defective side is identical in every fold. One constraint cannot be met:
+\cls{closed\_shutter} has a single normal connector, so the fold that tests it trains
+\cls{one\_class\_all\_conditions} without that condition. Folds are combined by pairing normal
+and defective units \emph{within} a fold only, since the folds are different models and their
+scores share no scale, and by weighting every distinct unit equally across folds
+(\cref{sec:protocol-metrics}).
+
+The folds replace an earlier fixed version of each split, with five normal test passages,
+which is kept in the release; only the geometry of \cref{sec:geometry}, which rests on
+part poses fitted once, still uses it. The
+fixed splits were drawn before the pairing of normal passages into connectors was
+established: they place the two passes of one connector in validation and test, and the two
+all-conditions splits train on the other pass of two normal test connectors. Every number in
+\cref{sec:results,sec:maps} comes from the folds.
+
+\subsection{Two phases}
+
+In \emph{Phase~1} the reference object mask is given at inference: the method only decides
+whether the segmented part is defective, and where. In \emph{Phase~2} no mask is given; the
+pipeline finds the part itself, typically with a segmenter in front of the anomaly model, and
+its errors propagate. The connector covers 2.5--10\,\% of the frame, so a model fed the whole
+resized frame would see a median defect on about 1.5~pixels and fail for reasons unrelated to
+anomaly detection; Phase~2 measures the pipeline a line would actually build. Its rules:
+the segmenter may train on any frame of the split's training partition with its object mask
+(normal frames only on a one-class split); pretrained models are allowed but every prompt
+must come from the pipeline; inference is \emph{streaming}: frame $t$ may use frames up to
+$t$ of its passage, never later ones, so the passage decision is available when its last
+frame is scored; and the pipeline must report, for every frame, whether the part is present.
+A frame in which it finds no part is not scored for anomalies, and a view or passage in which
+it never finds the part is scored anomalous, so a part the pipeline loses cannot pass as
+normal. Running Phase~2 with the reference masks in place of the segmenter reproduces Phase~1
+to $10^{-5}$ on every result, so the whole Phase~1\,$\to$\,2 gap is the segmenter's.
+
+\subsection{Evaluation units}
+\label{sec:protocol-units}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/strip}
+\caption{One view from entry to exit: \cls{camera\_0}, a \cls{nominal} passage of part~2,
+whose defect is a missing screw at one end (outlined). Top: nine of the view's 30 frames,
+cropped around the part; white is outside the image. Bottom: every frame of the view, blue
+where the defect is annotated. The defect is out of view while that end of the part has not
+yet entered the field, and those frames are normal frames of a defective passage.}
+\label{fig:strip}
+\end{figure*}
+
+Each result is reported at three units, and the label of a unit follows from the question it
+asks, not from a convention:
+
+\begin{itemize}
+\item \textbf{frame}: does this image show a defect? Label from the anomaly mask. A frame
+of a defective passage whose defect is out of view is \emph{normal}: there is nothing in it
+to see (\cref{fig:strip}).
+\item \textbf{view}: does this camera ever see the defect during the passage? Label from
+the masks of the view's frames.
+\item \textbf{passage}: is this part defective? Label from the OK/NOK folder, whatever any
+single frame shows.
+\end{itemize}
+
+\noindent View and passage scores pool the frame scores; the mean is the default
+(\cref{sec:maps}). Over the four folds the test units are 1\,979 normal and 1\,378 defective
+frames (Phase~1, frames showing the part), 46 normal and 56 defective views, and 14 normal
+and 20 defective passages. The normal frames include 545 frames of defective passages whose
+defect is out of view, and the normal views include part~7's four views in which its stripe
+faces away throughout. Those normal frames of defective passages are not neutral: the
+models score them high (\cref{sec:maps-identity}). The frame AUROC is therefore given in two
+readings: \emph{frame, all}, in which every frame without a visible defect counts as normal,
+and \emph{frame, OK parts}, in which only the frames of normal passages do. The first asks
+whether a method stays quiet on a defective part while its defect is out of view, the second
+whether a frame that shows a defect stands out from normal parts.
+A single-camera defect detector cannot reach a passage AUROC of 1.0: part~7's stripe faces
+away from \cls{camera\_0} and \cls{camera\_2} for one defective test passage each, and from
+\cls{camera\_1} for two, so even an oracle defect detector scores 0.975 / 0.950 / 0.975 per
+camera at the passage unit. Only a predictor that spans the cameras has a ceiling of 1.000,
+so we headline \emph{view} for single-camera results and \emph{passage} for multi-view ones.
+These ceilings bound a detector that responds only to visible defects; a one-class model can
+exceed them by responding to the defective parts themselves (\cref{sec:maps-identity}).
+
+\paragraph{Multi-view protocols.} \emph{Per-camera}: one model per camera, evaluated
+separately. \emph{Fused}: the three per-camera models, their frame scores pooled over all the
+frames of a passage from all three cameras, without calibration. Raw pooling scored best in
+an offline sweep of 40 pooling and calibration rules on the fixed \cls{one\_class\_nominal}
+split; that sweep used the test set, so we keep the choice coarse: calibration moves the fused passage AUROC
+by about 0.05 either way, against 0.125 for the pooling rule. \emph{Joint}: one model trained on the
+frames of all three cameras. None uses camera geometry.
+
+\paragraph{Frame score.} Each method's frame score is its own reduction of its anomaly map
+(a maximum, a memory-bank distance, a classification head). We also report \emph{object-top1},
+the mean of the top 1\,\% of the map inside the object mask (reference in Phase~1, predicted
+in Phase~2), which needs nothing the protocol does not already have. It was first measured
+as the geometry-free control of \cref{sec:geometry}, on the test passages of the fixed
+splits; the folds score it on nine normal passages that study did not use, against the same
+defective ones.
+
+\subsection{Metrics, uncertainty and cost}
+\label{sec:protocol-metrics}
+
+At the frame, view and passage units we report AUROC and AP; at the pixel level, pixel AUROC
+and PRO integrated to a false-positive rate of 0.3, over the object mask united with the
+anomaly mask. Every AUROC carries a 95\,\% percentile bootstrap interval that resamples whole
+clusters: a passage at the frame unit (the frames of a passage are one observation, not
+thirty), and under cross-validation a normal connector, both of whose passages are one
+object. The defective side is resampled by passage; its three test objects are too few to
+resample, so the intervals are optimistic to that extent. Under cross-validation, the
+passage AUROC over folds $f$ is
+\[
+\mathrm{AUROC}_{\mathrm{cv}} \;=\;
+\frac{\sum_f \sum_{i\in N_f}\sum_{j\in P_f} w_i w_j\, H\!\left(s^{f}_j - s^{f}_i\right)}
+     {\sum_f \sum_{i\in N_f}\sum_{j\in P_f} w_i w_j},
+\]
+where $N_f$ and $P_f$ are fold $f$'s normal and defective test units, $s^f$ its scores, $H$
+the step function with $H(0)=\tfrac12$, and $w_i$ one over the number of folds whose test set
+holds unit $i$. With one fold it is the ordinary AUROC. At the view unit the pooled value can
+exceed every fold's own: the views of part~7 in which its stripe faces away are normal views
+present in every fold, one of about five normal views there and one of fifteen once the folds
+are pooled.
+
+\paragraph{Beyond the rank.} An AUROC at 1.000 says the two groups are ordered and nothing
+about how far apart they are or whether a threshold chosen beforehand would have separated
+them. At the passage unit we therefore add three readings of the same scores. The
+\emph{margin} of a fold is the lowest defective score minus the highest normal one, divided
+by the distance between the two groups' medians: positive exactly when the fold is separated,
+and a measure of the room a threshold has. The \emph{misses at zero false alarm} count the
+defective passages at or below the fold's highest normal test passage. And the
+\emph{validation threshold} is the operating point of \cref{sec:protocol-splits} in its
+simplest form: the higher of the two passage scores of the fold's validation connector,
+applied unchanged to the test passages, reported as false alarms out of the 14 normal
+passages and misses out of $4\times20$. It is defined on the one-class splits only: a
+supervised split's validation holds defective passages.
+
+Every result also reports what the \emph{whole} pipeline costs at inference, from JPEG decode
+through segmenter, crop, anomaly model, score and map: batch-1 latency (mean and p95), throughput,
+peak GPU and host memory, and parameter count, measured per device in a fresh process. The
+rig's real-time budget is three cameras at 15~fps, 22~ms per frame on one device; a result
+states whether it meets it. Training time and peak training memory are reported alongside.

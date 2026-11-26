@@ -1,0 +1,56 @@
+\section{Scope and limitations}
+\label{sec:limitations}
+
+\paragraph{Objects.} ConveyorAD has one object class and thirteen physical objects: seven
+normal connectors and six defective parts. The recording rig no longer exists, so these are
+the objects there will be. Cross-validation rotates the normal connectors, so all 14 normal
+passages are scored out of fold; the defective test side is three objects (parts~2, 3 and
+7+8) and is the same in every fold. Intervals resample connectors on the normal side and
+passages on the defective side; three objects are too few to resample, so the intervals are
+optimistic on that side.
+
+\paragraph{Class and object coincide in the test set.} Each defect class reaches the test
+set on one physical object: \cls{missing\_screw} on part~2, \cls{broken\_terminal\_slot} on
+part~3, \cls{ink\_mark} on the connector of parts~7 and~8. A per-class number is therefore
+also a per-part number, and for the slots a per-condition one as well, since part~3 is the
+only source of \cls{half\_closed\_shutter} and \cls{with\_background\_objects}. The
+within-frame statistics of \cref{sec:maps} compare a defect with its own part and are not
+affected; any comparison of one class with another is a comparison of two parts.
+
+\paragraph{Defective parts differ beyond their defect.} A defective part scores high in the
+frames that do not show its defect (\cref{sec:maps-identity}): the passage and view AUROCs
+measure the detection of the defective parts, not of their defects alone. The rig stands next
+to a window kept open on purpose, so ambient light varies from passage to passage, and the
+defective parts are a few physical objects recorded at different times from the normal ones;
+we do not separate these causes. The within-frame statistics of
+\cref{sec:maps-rank,sec:maps-peak,sec:maps-topk}, which rank a frame's defect against its own
+part, are the measures that a response to the part as a whole cannot move.
+
+\paragraph{Conditions.} \cls{half\_closed\_shutter} has no normal passage, so no one-class
+model can be trained or calibrated on it and its per-condition numbers have no normal
+reference of their own. \cls{closed\_shutter} has one normal connector, so the fold that
+tests it trains \cls{one\_class\_all\_conditions} without that condition.
+
+\paragraph{Resolution.} With 14 normal and 20 defective test passages, paired within folds,
+a passage AUROC has a finite resolution, and the strongest method reaches 1.000 on every
+fold: differences between strong methods are not resolvable by the AUROC at the passage
+unit, which is why \cref{tab:operating} adds the margin and a threshold fixed on validation.
+That threshold rests on one connector per fold. The
+identity-controlled comparison of parts~7 and~8 is below the variation that hand placement
+alone produces (\cref{sec:maps-placement}). The main grid trains each fold once. Two
+further seeds move the cross-validated AUROC by at most 0.016 (sd) for PatchCore and 0.023
+for EfficientAD, and a fold's own AUROC by 0.004 to 0.030 and 0.002 to 0.027, against 0.02
+to 0.16 and 0.01 to 0.11 between folds: the spread between folds is the connectors', not the
+training's. The exception is EfficientAD's multi-view scores, close to 1.000 on every fold,
+where the two are of the same order. Dinomaly and SuperSimpleNet were not repeated.
+
+\paragraph{Choices made with the test set in view.} The frame pooler (mean) and the
+object-top1 frame score were selected in offline studies on the fixed splits, which share
+their defective passages with the folds. The folds add nine normal passages those studies
+never scored; they are not an independent replication.
+
+\paragraph{Ground truth and geometry.} The reference object masks are semi-automatic (SAM~2
+with manual correction), so Phase~1 means ``given the reference mask''. In the recovered
+calibration (\cref{sec:geometry}) the focal length of \cls{camera\_1} is taken from the lens
+rather than measured, the principal point is assumed at the image centre and lens distortion
+is not modelled.

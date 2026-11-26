@@ -1,0 +1,72 @@
+\documentclass[10pt,twocolumn]{article}
+% arXiv preprint. Compile with: latexmk -pdf main.tex  (or upload the folder to Overleaf).
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{adjustbox}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{siunitx}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise]{cleveref}
+
+% Draft markers. For submission set \finaltrue: any \TODO left then stops the compile
+% instead of printing in red (references.bib has its own TODO fields: grep it too).
+\newif\iffinal
+\finalfalse
+\newcommand{\TODO}[1]{\iffinal\PackageError{main}{TODO left in the text: #1}{}\else
+  \textcolor{red}{[TODO: #1]}\fi}
+\newcommand{\cls}[1]{\texttt{#1}}
+
+\title{ConveyorAD: Multi-View Video Anomaly Detection on a Moving Conveyor Belt}
+\author{Alexandre Leclerc\\\small INSA Rouen Normandie, France\\\small\texttt{aleclerc.research@proton.me}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Industrial anomaly detection is usually benchmarked on still images of static, centred
+objects. On a production line, however, the part moves, several cameras watch it at once,
+and the evidence for a defect is spread over a burst of frames, only some of which show it.
+We introduce ConveyorAD, a dataset recorded in that setting: an industrial connector travels
+on a chain conveyor past three hardware-synchronised cameras, giving 46 passages, 138 views
+and 4\,629 frames with per-frame object masks, binary and typed defect masks, and four
+controlled nuisance conditions. The accompanying protocol groups every split by physical
+object and cross-validates over the normal connectors. It scores methods at three units,
+frame, view and passage, whose labels come from different sources, and adds a second phase
+in which the pipeline must locate the part itself, in streaming, with its full cost
+reported. We evaluate four reference methods under per-camera, fused and joint multi-view
+protocols, and the clearest findings concern evaluation rather than any single method. The
+choice of unit sets both the label and the attainable ceiling, to the point that the defects
+visible to any single camera do not suffice for a passage AUROC of 1.0 on this data. Across the frames of a passage,
+averaging the scores works better than keeping their maximum. Finally, a good anomaly map
+does not guarantee a good score: a defect class ranked at 0.90 pixel AUROC contributes only
+about 1\,\% of the score gap, while scoring each map by the mean of its top 1\,\% inside the
+object raises the weakest method's passage AUROC from 0.82 to 0.99 without retraining. Code
+is released under Apache-2.0 and data under CC-BY-4.0.
+\end{abstract}
+
+\input{sections/intro}
+\input{sections/related}
+\input{sections/dataset}
+\input{sections/protocol}
+\input{sections/results}
+\input{sections/maps}
+\input{sections/limitations}
+\input{sections/conclusion}
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\appendix
+\input{sections/geometry}
+\section{Per-camera results}
+\label{sec:appendix-percamera}
+\input{sections/appendix_percamera}
+
+\end{document}

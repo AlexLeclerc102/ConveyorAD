@@ -1,0 +1,50 @@
+\section{Recovering geometry from the belt}
+\label{sec:geometry}
+
+No calibration was recorded. Two objects of known size are in every frame: the conveyor
+chain, 103~mm wide, and the connector. For the connector we use the manufacturer's CAD model
+of Harting 09~20~010~3101, which matches the part closely but is not certified to be its exact
+reference; any residual difference in shape goes into the fit.
+This appendix recovers a three-camera calibration from them and reports what it changes for
+the benchmark. Everything here uses the fixed splits and carries no interval.
+
+\paragraph{Belt plane.} The belt translates rigidly in its plane, which fixes each camera's
+rectification of that plane up to scale: the model fits the belt's feature matches between
+consecutive frames to a median of 0.3--0.7~pixel on the three cameras, with no radial trend
+in the residual. The chain width sets the scale and gives a link pitch of 35.4~mm and a belt
+speed of 95.5~mm/s under \cls{nominal} (6.36~mm per frame). The speed measured independently
+in the three cameras agrees to 0.2--0.3\,\% frame by frame over 1\,227 synchronised frames,
+which also checks the synchronisation.
+
+\paragraph{Focal lengths.} One plane does not determine a focal length, so we fit the CAD
+silhouette to the object masks over many poses. The fit gives 7\,270~pixels for
+\cls{camera\_0}, with a sharp optimum, and the same value for \cls{camera\_2}, with a shallow
+one. For \cls{camera\_1}, which looks almost straight down, the optimum is flat and moves by
+about 900~pixels per pixel of bias in the mask edge, so the fit alone does not decide it; we
+take 4\,650~pixels, the value at which the belt-plane scales of the two other cameras agree
+with \cls{camera\_1}'s (ratios 0.995 and 1.000). On the \SI{3.45}{\micro\metre} pixels of the
+acA2440-20gc this is a 16~mm lens, but the lenses were not recorded, so it is a fit, not a
+specification.
+
+\paragraph{Calibration.} Composing the three belt frames through the part poses they share
+gives intrinsics and extrinsics in one metric frame: the two oblique cameras sit on opposite
+sides of the belt, about 280~mm off its axis, tilted 34 and 36 degrees from the vertical. As
+a check, CAD poses fitted on \cls{camera\_1} alone reproject into the two cameras that took
+no part in the fit at a silhouette IoU of 0.90 and 0.88, as good as those cameras' own fits.
+The principal point is assumed at the image centre and distortion is not modelled.
+
+\paragraph{Fusion on the part's surface.} With poses and calibration, each camera's anomaly
+map can be sampled at points of the CAD surface and fused there. Against the calibration-free
+fused protocol this raises the passage AUROC of the three weaker methods, but a control
+without geometry (the top 1\,\% of each map inside the object mask, the object-top1 score
+of \cref{sec:protocol-units}) already carries almost all of the gain. Geometry adds
+0.00 to 0.03 on top, one to three pairs out of 100 on the fixed split. The control is what
+entered the benchmark.
+
+\paragraph{What geometry adds.} A localisation metric on the part itself: the AUROC of the
+fused map over CAD surface points, with a point labelled defective when the defect masks of
+the views that see it agree. Dinomaly reaches 0.981 (slots 0.90, ink 0.99, screws 0.99),
+the three other methods 0.87 to 0.95, and defect positions and areas come out in
+millimetres, comparable across cameras. The calibration and the per-frame poses are released
+with the dataset (\texttt{geometry/}); the CAD model is the manufacturer's and is not
+redistributed.

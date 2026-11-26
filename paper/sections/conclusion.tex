@@ -1,0 +1,25 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+ConveyorAD records what a camera over a conveyor sees: a part in motion, three synchronised
+views of it, and a defect that is in view for some cameras in some frames. With it come the
+ground truth and the protocol to score a method at the unit a line decides on, and to score
+the whole pipeline, segmentation and cost included.
+
+Three observations made on it do not depend on its content. A score has a unit, and the
+unit fixes the label and the ceiling: a detector that responds only to the defects a single
+camera sees cannot reach a passage AUROC of 1.0 here. Aggregation has a direction: the mean over time, a top-$k$ mean
+over space. And a map that ranks a defect well can still give it no weight in the score:
+on the two side cameras the broken terminal slot enters the hottest 1\,\% of the map in
+42--62\,\% of the frames and supplies 1--3\,\% of the score gap.
+
+Three targets are open. At the passage unit the strongest method ranks every fold
+perfectly, yet a threshold set on one known-good connector raises false alarms on four or
+five of the fourteen normal passages: the operating point, not the rank, is what remains to
+be solved there. The frame unit is where the four methods still differ: between 0.68 and
+0.86 when the normal frames of defective parts count, 0.77 to 0.98 when only normal parts
+do, and none of the four stays quiet on a defective part whose defect is out of view. And the
+slot asks for an aggregator that gives weight to a small, dim region joining an existing
+plateau without giving more to the screws; neither end of the top-$k$ family does, and
+per-position normalisation does at the price of the defects that sit on a variable
+component.

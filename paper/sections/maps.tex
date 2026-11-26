@@ -1,0 +1,334 @@
+\section{What the anomaly maps actually do}
+\label{sec:maps}
+
+A method can rank passages well without having found the defect: a defective part can
+differ from the normal connectors in more than its annotated defect, and with six defective
+parts that difference is itself a signal. This section asks, map by map, whether the evidence
+a score is built from is the defect. Everything is computed offline from the stored
+per-frame maps of the cross-validation folds (\cref{sec:protocol-splits}), each fold's frames
+scored by that fold's model; no model is retrained.
+Unless stated otherwise the subject is Dinomaly, \cls{one\_class\_all\_conditions},
+camera~0: the run with the best pixel AUROC and PRO in the grid, and therefore the case
+most favourable to the methods. Each defect class is carried by one physical part in the
+test set (slots by part~3, the missing screw by part~2, ink by parts~7 and~8), so where a
+result below is given per class it is also per part.
+
+\subsection{Temporal pooling: the mean beats the maximum}
+\label{sec:maps-pooling}
+
+The usual argument for \texttt{max} pooling, that a passage is defective if the defect shows in
+any frame, is sound in principle and wrong in practice. Over the 12 method$\times$camera runs of a split, \texttt{mean} beats \texttt{max} in every
+run, by $+0.046$ view AUROC on average on \cls{one\_class\_nominal} and $+0.035$ on
+\cls{one\_class\_all\_conditions}; a 10\,\% trimmed mean is indistinguishable from the mean. The maximum ignores dilution and is captured by the tail: a single frame in which
+a distractor owns the map's peak decides the whole view. The same holds one level up, across
+cameras: averaging the three cameras' view scores beats taking their maximum by 0.05
+(PatchCore) and 0.06 (EfficientAD) passage AUROC on both splits. \texttt{mean} is therefore the default pooler of
+the benchmark.
+
+\paragraph{How long the defect is in view.} A mean is the natural pooler when most frames
+carry the evidence, and here they do: in the test set a view that sees the defect shows it
+in most of its frames, and of the frames in which it does not, 89\,\% fall in the first or
+last fifth of the view, where the part is entering or leaving the field. To give the
+comparison its range of validity we recompose each defective view from $k$ frames that show
+the defect and $L-k$ frames that do not, for every $k$ from 0 to $L$, and compare it with
+normal views sampled at the same relative positions, so that the two differ by the defect
+and not by where the part is in the field. This test is run on the folds.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/visibility}
+\caption{Mean and maximum pooling against the share $k/L$ of a unit's frames that show the
+defect, units of $L=6$ frames, \cls{one\_class\_nominal}, cross-validated, per-camera
+models, normal units drawn at the same positions in the field. Bands: 95\,\% intervals on
+each AUROC; the paired interval on the difference is given in the text. At $k/L=0$ the
+defective unit shows no annotated defect.}
+\label{fig:visibility}
+\end{figure*}
+
+The mean is at or above the maximum at every $k$, for all four methods, on both one-class
+splits and for units of 6 and of 8 frames; the one exception is a tie (SuperSimpleNet,
+\cls{one\_class\_all\_conditions}, $k=1$ of~6). The paired interval on the difference
+excludes zero over most of the range for EfficientAD ($+0.03$ to $+0.11$), and for Dinomaly
+and PatchCore at low and middle visibility ($+0.02$ to $+0.04$), where their gap is widest;
+it never does for SuperSimpleNet. At full visibility the two poolers converge for Dinomaly
+and PatchCore ($+0.01$ to $+0.02$). The mean does not owe its lead to the defect being
+usually in view (\cref{fig:visibility}).
+
+\paragraph{Resolution.} Every AUROC is reported with a bootstrap interval that resamples
+whole passages, not frames: the 33 frames of one passage are one observation of one physical
+part, and resampling them independently would shrink the interval by about $\sqrt{33}$.
+Intervals are $\pm0.10$ at frame level and $\pm0.10$--$0.25$ at view and passage level. A
+difference of 0.010 in passage AUROC is a fraction of one swapped pair and is not evidence
+of anything; several apparent gains below are discarded on that ground.
+
+\subsection{The identity-controlled estimate is swamped by placement}
+\label{sec:maps-placement}
+
+Parts~7 and~8 are the same physical connector, part~8 carrying two additional ink dots.
+The score step from part~7 to part~8 is therefore an estimate of the defect signal with
+object identity held fixed. But the two are different \emph{passages}, and parts are placed
+on the belt by hand, so the step also carries a change of position and rotation. Both parts
+were recorded twice under \cls{nominal}, which makes that nuisance measurable: two passages
+of the same part in the same defect state differ by placement alone
+(\cref{tab:placement}).
+
+\begin{table}[t]
+\centering\small
+\caption{Placement floor versus the identity-controlled defect step: absolute difference of
+view scores, 12 method$\times$camera runs, \cls{one\_class\_nominal}, scores averaged over
+the folds. Each method is on its own score scale. The defect step is signed in its range.}
+\label{tab:placement}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{lrl}
+\toprule
+quantity & mean & range \\
+\midrule
+placement floor, part 7 (2 passages) & 0.076 & 0.002--0.219 \\
+placement floor, part 8 (2 passages) & 0.051 & 0.007--0.111 \\
+defect step, part 7 $\to$ part 8 & \textbf{0.021} & $-$0.009--0.081 \\
+identity step, OK test $\to$ part 7 & 0.080 & 0.032--0.132 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+The defect step is smaller than either floor on average, is negative in 4 of the 12 runs
+and clears both floors in 2; \cls{one\_class\_all\_conditions} replicates (floors 0.077 and
+0.045, step 0.026, clearing both in 3 runs). Parts~7 and~8 were turned between their two
+passes, so on the side cameras their floors include a change of face; the dataset has many
+more same-object pairs to check that against. Every pair of test passages of one defective
+part under one condition differs by placement only, and so do the two passes of a normal
+connector. Inside each run, and so free of the methods' score scales, the gap between two
+such passages is a median 3.5 times the defect step for the 252 defective pairs
+(interquartile range 1.4--8.0), 4.0 times for normal connectors that were not turned and 3.2
+times for those that were: turning the part adds nothing visible to re-placing it. In the
+median run 92\,\% of same-condition pairs are at least as far apart as part~7 is from
+part~8 (79\,\% on \cls{one\_class\_all\_conditions}). Running more methods cannot fix
+this: every method and camera scores the same four passages, so a placement draw that
+flatters part~8 flatters all of them. A passage-level comparison cannot separate the defect
+from placement on this dataset.
+
+\subsection{A defective part scores high where its defect is not}
+\label{sec:maps-identity}
+
+The visibility test of \cref{sec:maps-pooling} has a point that is not about pooling. At $k=0$ the defective unit
+holds no frame in which the defect is annotated, and the normal units are taken at the same
+positions, so whatever separates them is not the defect. It is not small: view AUROC 0.97
+for Dinomaly (0.96 on \cls{one\_class\_all\_conditions}), 0.87 for PatchCore and EfficientAD
+(0.83 and 0.85), 0.77 and 0.70 for SuperSimpleNet, with units of six frames. Frame by frame
+(Dinomaly, \cls{one\_class\_nominal}), a frame of a defective view in which the defect is not
+annotated ranks at a median percentile of 0.94 to 1.00 among the normal frames at the same
+position in the field, and that rank does not decay with the distance to the nearest
+annotated frame (0.96 one frame away, 0.97 four to eight frames away): an annotation drawn
+too tight would leave the frames next to it high and the distant ones low. Nor is it the
+image border. A normal frame in which the part is cut by the border scores like a whole one
+(median percentile 0.39 to 0.56 for Dinomaly, whatever share of the part is in view), and a
+frame of a defective part that is whole in the image, with its defect out of view, is at the
+0.99 median percentile. The models respond to the defective parts as well as to their
+defects; \cref{sec:maps-rank} shows that within a frame they also find the defect. This is
+the identity step of \cref{tab:placement} measured without the placement nuisance, and it is
+why the frame AUROC depends on which frames count as normal (\cref{sec:results-percamera}).
+\Cref{fig:identity} shows one view: the score of the defective part stays at the level of its
+annotated frames after the defect has left the field, while a normal part at the same
+positions stays low.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/identity}
+\caption{A defective part keeps its score after its defect leaves the field. Top: the end of a
+\cls{camera\_0} view of part~3 (\cls{nominal}); the broken slots (outlined) are at the end of
+the part that leaves first, and from the third tile on they are out of view. Bottom: a normal
+part at the same positions in the field. Under each tile, Dinomaly's frame score and its
+percentile among all normal test frames of the fold (\cls{one\_class\_nominal}, fold~0).}
+\label{fig:identity}
+\end{figure*}
+
+\subsection{A placement-invariant defect statistic}
+\label{sec:maps-rank}
+
+The question can instead be asked inside a single frame: rank that frame's defect pixels
+against its own object pixels. Nothing in a within-frame rank can be moved by where the part
+sat, and a pure novelty detector, one that raises the whole part uniformly, scores
+0.500 however large its score gap. On part~8's ink dots, over 24 runs and two splits, this
+pixel AUROC, averaged over the four folds, lies between \textbf{0.675 and 0.963}, with no interval near 0.500 and the second
+split reproducing the first. The models do find the defect. (The defect mask must be used
+at full resolution: downscaling it by area-averaging and keeping any overlap inflates the
+dots' share of the object by $1.6\times$, which leaves the rank almost unchanged but roughly
+halves the measured rate at which the map's peak falls on the defect.)
+
+\subsection{Where the maximum lands: the screws}
+\label{sec:maps-peak}
+
+We track the map's peak in the \emph{object's} own frame (centroid and principal axes of
+the mask, aligned frame to frame to remove the eigenvector sign ambiguity), because parts
+are placed at random orientations and image or box coordinates do not mean the same thing
+across passages. Distance from peak to defect is measured to the nearest defect pixel, not
+to the defect's centroid, which for part~8's two separate dots falls in the gap between them.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/maps}
+\caption{Anomaly maps of the section's subject run on three test frames, on one colour
+scale. Top: the part, annotated defects outlined. Bottom: the map inside the object mask;
+the ring marks its maximum. On the normal part the hot regions are the two ends, where the
+screws and brackets are. The broken slots lie at one end, inside that same region, at the
+level the normal part already reaches there. The ink marks rise well above it.}
+\label{fig:maps}
+\end{figure}
+
+On normal parts the peak sits at the ends of the connector, on its loose metallic screws
+(\cref{tab:peak,fig:maps}). Whether the maximum finds a defect then depends on whether the defect
+out-responds the screws, not on whether it was detected: the ink dots do and take the peak;
+the broken terminal slots do not, and the peak stays at the ends even though the same maps
+rank the slots at 0.90 pixel AUROC. The screws are genuinely hard to model (metallic and
+free to move), so this is a physically justified hotspot, not an artefact to be masked away.
+It also qualifies any per-class localisation claim: \cls{missing\_screw} defects sit at the
+ends too, so their high peak-on-defect rate is partly the model's default hotspot coinciding
+with where that defect is. Camera~2's normal passages are not end-loaded, for reasons we
+have not identified.
+
+\begin{table}[t]
+\centering\small
+\caption{Peak position along the part's long axis, as a percentile of the frame's own
+object pixels (0.50: anywhere on the part; 1.00: at an end). In brackets: share of frames
+whose peak is in the outer fifth. Cross-validated: frames pooled over the four folds, each scored by its own model.}
+\label{tab:peak}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{lccc}
+\toprule
+group & camera 0 & camera 1 & camera 2 \\
+\midrule
+OK passages & 0.91 (79\%) & 0.87 (77\%) & 0.60 (20\%) \\
+part 3, terminal slots & 0.91 (77\%) & 0.88 (70\%) & 0.93 (74\%) \\
+part 8, ink dots & 0.61 (29\%) & 0.78 (47\%) & 0.13 (15\%) \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\subsection{Per-position normalisation hides the defects that look like nuisances}
+\label{sec:maps-zscore}
+
+A natural fix is to score each map by its distance to the normal map \emph{at that position
+on the part}, so that a permanently hot region contributes nothing. We resample every map
+into the object's frame on a $40\times40$ grid, fit a per-cell mean and standard deviation on
+each fold's normal validation connector (30 frames whose part is whole in the image), and
+score a frame by the maximum of $(v-\mu)/\sigma$ over its cells. Frames whose part is cut by
+the image border have no object frame and are left out, for the raw maximum too. The view
+AUROC falls, 0.951 $\to$ 0.928, and the two classes that were best detected lose most
+(\cref{tab:zscore}).
+
+\begin{table}[t]
+\centering\small
+\caption{Frame AUROC by defect class, raw vs.\ per-position z-scored map maximum, against
+the frames of normal passages; Dinomaly, \cls{one\_class\_all\_conditions}, camera~0, mean
+over folds. \emph{peak}: share of frames whose maximum lands on the defect.}
+\label{tab:zscore}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{lrrrrcc}
+\toprule
+ & & \multicolumn{3}{c}{frame AUROC} & \multicolumn{2}{c}{peak} \\
+class & $n$ & raw & z & $\Delta$ & raw & z \\
+\midrule
+\cls{missing\_screw} & 88 & 0.980 & 0.925 & $\mathbf{-0.055}$ & 0.39 & \textbf{0.00} \\
+\cls{broken\_terminal\_slot} & 116 & 0.886 & 0.896 & $+0.010$ & 0.09 & 0.04 \\
+\cls{ink\_mark} & 66 & 0.997 & 0.962 & $-0.035$ & 0.60 & 0.52 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+The class whose defect \emph{is} a screw is the clearest case: the raw maximum lands on the
+missing screw in 39\,\% of its frames, the corrected one in none, and its frame AUROC loses
+0.055. The lesson generalises: wherever a component is genuinely
+variable, per-position normalisation learns ``expect anything here'', which is exactly the
+licence a defect at that component needs to pass. A dataset whose defects never coincide
+with a nuisance region would rate this method as uniformly fine and never expose the blind
+spot.
+
+\subsection{Spatial aggregation is not temporal aggregation}
+\label{sec:maps-spatial}
+
+Over a passage's frames the mean wins (\cref{sec:maps-pooling}); over a map's pixels the
+answer is reversed. A spatial mean over the whole object gives 0.554 frame AUROC against
+0.845 for the spatial maximum (0.847 against 0.941 with the frames of normal passages as the
+only negatives), because a defect covers about 1\,\% of the part. The useful
+statistic sits between the two: a top-$k$ mean, sensitive to area within the tail and not
+diluted by the 99\,\% that is normal. The four methods differ exactly here. Dinomaly,
+the method that wins, scores the mean of the hottest 1\,\% of map pixels; PatchCore and
+EfficientAD take a maximum (PatchCore's restricted to the object mask); SuperSimpleNet's
+score comes from a classification head that sees the whole crop, background included, and
+reads the map only through its maximum and mean. This is plausibly part of
+why their ranking changes between the frame and passage units. Giving all four the same
+statistic (the mean of the top 1\,\% of the map inside the object mask, the object-top1
+score of \cref{sec:protocol-units}) brings their fused passage AUROCs to within 0.021 of
+one another (\cref{tab:fused}).
+
+\subsection{Admitted to the top 1\,\%, not promoted within it}
+\label{sec:maps-topk}
+
+\cls{broken\_terminal\_slot} is the weakest class (frame AUROC 0.757, \cref{tab:classes})
+despite 0.90 pixel AUROC.
+A natural explanation would be that the slot never enters the hottest 1\,\% that Dinomaly
+averages. It does, often (\cref{tab:topk}): on cameras~0 and~2 the set contains the slot in
+42--53\,\% of frames (\cls{one\_class\_all\_conditions}: 0.511 / 0.223 / 0.621).
+
+\begin{table}[t]
+\centering\small
+\caption{Share of frames whose best \cls{broken\_terminal\_slot} pixel is inside the top 1\,\%
+of the object's map pixels, \cls{one\_class\_nominal}, mean over folds. Only Dinomaly's score
+is a top-1\,\% mean.}
+\label{tab:topk}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{llccc}
+\toprule
+method & image score & cam 0 & cam 1 & cam 2 \\
+\midrule
+Dinomaly & top-1\,\% mean & \textbf{0.424} & 0.190 & \textbf{0.532} \\
+EfficientAD & max & 0.211 & 0.001 & 0.195 \\
+PatchCore & max, masked & 0.102 & 0.028 & 0.173 \\
+SuperSimpleNet & cls head & 0.092 & 0.031 & 0.054 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+What fails is weight, not visibility. We measure it with a counterfactual, $d_\text{score}$:
+delete the defect pixels, refill the set from the next-hottest object pixels, which gives the score the
+frame would have had if the defect were invisible, and express the difference as a share of
+the run's mean defective-minus-normal score gap, the separation frame AUROC is built from.
+The slot supplies 1.4 / 0.8 / 2.8\,\% of that gap on the three cameras, against 55.6 / 2.3 /
+35.8\,\% for the ink marks and 19.2 / 13.0 / 24.2\,\% for missing screws (mean over folds).
+
+The mechanism is visible in a single number. A mean over $k$ pixels moves by roughly
+(defect pixels in the set$/k$) $\times$ (their height above the pixels that would replace
+them), and for the slot both factors are small at once: with $k=42$ on camera~0, in the
+frames where the slot enters the set a median of 4 slot pixels do, sitting 0.005 above its
+cut of 0.134, \emph{below} the set's own mean of 0.141. The product,
+$4\times0.005/42\approx0.0005$, is the measured $d_\text{score}$. The set the slot joins is
+a plateau (0.134--0.155) made of the ordinary hot structure of \cref{sec:maps-peak}, the end
+screws; for the ink marks the same set spans 0.215--0.283 and the defect owns its top, with
+four times as many pixels.
+
+This also resolves the apparent contradiction with the slot's 0.90 pixel AUROC: that is a
+rank over all $\sim$4\,200 object pixels, where clearing the cold 99\,\% is easy, whereas inside
+the top 1\,\% the slot ranks below average. A good map and a bad scalar are compatible
+because they answer different questions. Two further observations bound the fix. First, a
+maximum is worse than a top-$k$ mean at converting defect evidence into score: at $k=1$ the
+same counterfactual on Dinomaly's own maps falls from 60.4\,\% to 16.0\,\% of the gap for
+\cls{ink\_mark} on camera~0 (\cls{one\_class\_nominal}). Second, widening the set does not rescue the slot: raising the cut
+from 1\,\% to 3\,\% of the object (closer to Dinomaly's actual cut, which is 1\,\% of a crop
+the object fills about a third of) raises the hit rate on camera~0 from 0.424 to 0.752, but admits the slot's pixels to a larger
+plateau, and its share of the gap barely moves (1.0 to 1.3\,\%).\footnote{The slot's raw
+$d_\text{score}$ ($\approx$0.0005) is about one quantisation step of the stored maps. Both terms are computed from the same stored map, so the pixels the two sets
+share are bit-identical and cancel; only the 4 defect pixels and their 4 replacements carry
+error, divided by $k$. The residual is at most $\sim$10\,\% of the measured value.}
+
+\paragraph{An open target.} The finding sharpens what a better aggregator must do: give a
+small, dim region that joins an existing plateau weight, without giving the screws more. Both
+ends of the top-$k$ family are ruled out (the maximum sees the slot in 0--21\,\% of frames,
+and a wider cut dilutes it), and per-position normalisation (\cref{sec:maps-zscore}) blinds
+the method to defects at variable components. An area-aware or contrast-to-surround
+statistic is the untested direction, and we leave it as the sharpest target the benchmark
+offers. With two normal validation passages and no possibility of recording more, any method
+that fits a per-position normal model on this data is bound by that constraint.

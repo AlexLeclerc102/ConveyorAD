@@ -1,0 +1,36 @@
+\section{Related work}
+\label{sec:related}
+
+\paragraph{Still-image benchmarks.} MVTec~AD~\cite{bergmann2019mvtec} and
+VisA~\cite{zou2022visa} define the standard setting: one view of a static object, a normal
+training set, pixel-level masks at test time. Recent methods are close to saturation on both
+at the image level.
+
+\paragraph{Multi-view benchmarks.} Real-IAD~\cite{wang2024realiad} photographs each object
+from five positions in sequence, MANTA~\cite{manta2025} from five viewpoints, and Real-IAD
+MVN~\cite{realiadmvn2026} adds normal maps. In all three the object is static, the views are
+not simultaneous and there is no time axis. \TODO{check each description against the paper
+before submission; the three 2025--2026 entries are not yet verified.}
+
+\paragraph{Video and moving cameras.} MMVIAD~\cite{mmviad2026} moves one camera on an arc
+around a static part and evaluates video-language models on temporal localisation. The
+cameras are not synchronised with one another, since there is one, and the task is framed
+differently from detection and segmentation. \TODO{verify.}
+
+\paragraph{Evaluation and fusion.} The choice of evaluation unit has been questioned in
+weakly-supervised video anomaly detection~\cite{vadeval2026}; our frame, view and passage
+units address the same concern for industrial inspection. Cross-view fusion methods that
+rely on epipolar geometry~\cite{epipolar2025} need a calibration; ConveyorAD was recorded
+without one, so its main multi-view protocols use none, and the calibration we recover
+(\cref{sec:geometry}) is offered as a separate track. \TODO{verify both.}
+
+\paragraph{Reference methods.} We evaluate one method from each of four families:
+PatchCore~\cite{roth2022patchcore} (memory bank of pretrained features),
+EfficientAD~\cite{batzner2024efficientad} (student--teacher, built for latency),
+SuperSimpleNet~\cite{rolih2024supersimplenet} (discriminative, and the only one of the four
+with a supervised mode) and Dinomaly~\cite{guo2025dinomaly} (reconstruction on a foundation
+encoder).
+
+\paragraph{Position.} To our knowledge ConveyorAD is the first dataset with
+hardware-synchronised simultaneous cameras on a moving object, per-frame pixel and typed
+masks, and controlled nuisance conditions.

@@ -1,0 +1,56 @@
+\section{Introduction}
+\label{sec:intro}
+
+MVTec~AD~\cite{bergmann2019mvtec}, VisA~\cite{zou2022visa} and
+Real-IAD~\cite{wang2024realiad} made industrial anomaly detection measurable, and all three
+present a still image of a static, centred object. A camera mounted over a conveyor never
+gets such an image. The part moves through its field of view while other cameras watch it
+from different sides at the same instant; the lighting drifts, other objects share the belt,
+and a defect on one face is visible to some cameras, in some frames only. What the line
+needs, in the end, is a decision about the part rather than about any single frame.
+
+Existing multi-view datasets photograph a static object from several positions, one after
+the other~\cite{wang2024realiad,manta2025,realiadmvn2026}, and the closest video dataset
+moves a single camera around a static part~\cite{mmviad2026}. None of them records
+simultaneous, synchronised cameras looking at an object that is itself moving, with
+per-frame pixel masks and controlled nuisance conditions.
+
+ConveyorAD fills that gap. An industrial connector insert travels on a chain conveyor past
+three hardware-synchronised cameras running at 15~fps. The dataset holds 46 passages, 14
+normal ones from seven connectors and 32 defective ones from six parts, for a total of 138
+views and 4\,629 frames. Every frame comes with an object mask, and every defective frame
+with a binary and a typed defect mask covering three defect classes. Passages are recorded
+under four nuisance conditions: two reduced lighting levels, a belt sped up by $1.55\times$,
+and distractor objects on the belt (\cref{sec:dataset}).
+
+With thirteen physical objects of a single class, the dataset is compact, and the protocol
+is built around that fact. Every split is grouped by physical object, on the normal side as
+well as the defective one, and the normal connectors are rotated through the test set by
+cross-validation. Every interval resamples whole passages or whole connectors, and each
+result is read against the resolution of the test set that produced it. As a consequence,
+much of what we report is about evaluation itself: at which unit a score is computed, how
+frame scores become a decision about a part, and whether the evidence behind a score is
+really the defect.
+
+\paragraph{Contributions.}
+\begin{itemize}
+\item \textbf{A dataset} of synchronised three-camera video of a moving part, with audited
+per-frame ground truth and controlled nuisance conditions, released under CC-BY-4.0.
+\item \textbf{A protocol} that groups splits by object and cross-validates over the normal
+connectors, scores three evaluation units (frame, view and passage), each with its own
+label and attainable ceiling, and adds a second phase in which the pipeline must find the
+part itself, in streaming, with the cost of the whole pipeline reported
+(\cref{sec:protocol}).
+\item \textbf{Reference results} for PatchCore, EfficientAD, SuperSimpleNet and Dinomaly
+under per-camera, fused and joint multi-view protocols, in both phases
+(\cref{sec:results}).
+\item \textbf{An analysis of the step from anomaly map to score} (\cref{sec:maps}). Over
+the frames of a passage the mean beats the maximum, whereas over the pixels of a map the
+opposite holds: a top-1\,\% mean inside the object lifts the weakest method's passage AUROC
+from 0.82 to 0.99 without retraining. A defect class ranked at 0.90 pixel AUROC supplies
+only about 1\,\% of the score gap, and per-position normalisation hides the defects that sit
+on a variable component.
+\item \textbf{A calibration recovered from the data}, in which the belt's chain links and
+the connector's CAD model stand in for the calibration target that was never recorded
+(\cref{sec:geometry}).
+\end{itemize}

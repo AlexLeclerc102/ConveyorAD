@@ -1,0 +1,126 @@
+\section{The ConveyorAD dataset}
+\label{sec:dataset}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/triplet}
+\caption{One instant, three cameras: frame 42 of a \cls{nominal} passage of part~8. Top: the
+full frames, with the part boxed. Bottom: the part enlarged, with the annotated defects
+outlined: the ink stripe and the two ink dots. \cls{camera\_1} looks from above and the
+two others obliquely from either side of the belt, so the stripe, on a long face, is seen
+by \cls{camera\_0} only.}
+\label{fig:triplet}
+\end{figure*}
+
+\paragraph{Rig.} Parts travel on a Dorner FlexMove FC~105 chain conveyor (103~mm wide) past
+three hardware-synchronised colour cameras (IEEE~1588/PTP) at 15~fps and
+$2456\times1842$~pixels. The cameras look at the belt from three directions: \cls{camera\_1}
+from above, \cls{camera\_0} and \cls{camera\_2} obliquely from either side, so the two side
+cameras see opposite faces of the part. Frame indices are a counter shared by the three
+cameras: frame $t$ of every camera was captured at the same instant, and a multi-view tuple
+is assembled by joining on it. Each camera stores only the frames in which the part is in
+its field of view, about 33 / 40 / 31 per passage at nominal speed. At 15~fps the part moves
+11--18\,\% of its own height between consecutive frames, so a passage is a short,
+wide-baseline sequence rather than near-static video. The cameras are Basler ace~U acA2440-20gc; the lenses were not
+recorded, nor was any calibration, and the rig no longer exists.
+
+\paragraph{Parts and passages.} The inspected object is one industrial connector insert
+($56\times23\times30$~mm, ten contacts, close to Harting 09~20~010~3101; the exact
+catalogue reference was not found). A \emph{passage} is one
+part crossing the belt once, seen by all three cameras (\cref{fig:triplet}); a \emph{view}
+is one camera's frames of one passage. The dataset holds 46 passages (14 normal, 32 defective), 138 views and 4\,629
+frames (\cref{tab:conditions}). Parts were placed on the belt by hand and usually turned by
+$180^\circ$ between two passages of the same part, so the side cameras alternate between the
+two long faces.
+
+The passages come from a small number of physical objects, and this, more than the passage
+count, bounds what the dataset can measure. The 14 normal passages are \textbf{seven
+connectors passed twice each}. The 32 defective passages are \textbf{six defective parts},
+recorded two to eight times each across conditions: seven part identifiers, of which parts~7
+and~8 are the same connector at two stages of a progressive protocol (part~7 carries an ink
+stripe on one face; part~8 is the same object with two ink dots added on top). Every split
+in \cref{sec:protocol} is therefore grouped by physical object, on both sides.
+
+\paragraph{Nuisance conditions.} Besides \cls{nominal} acquisition, passages were recorded
+with a window shutter half or fully closed (\cls{half\_closed\_shutter},
+\cls{closed\_shutter}: less ambient light, more sensor noise), with the belt sped up
+(\cls{inc\_speed}), and with distractor objects sharing the belt with the part
+(\cls{with\_background\_objects}). The speed-up was not logged; we measured it from the data
+two independent ways that agree within 3\,\% (the part's centroid displacement and the
+belt pattern's own shift with the part masked out): $1.55\times$ nominal on each of the
+three cameras, with every other condition within 5\,\% of nominal. On the defective side each
+nuisance condition was recorded for one physical part only (\cref{tab:conditions}), which
+fixes much of the split design.
+
+\begin{table}[t]
+\centering\small
+\caption{Passages by condition and physical object. Defective objects are grouped as in the
+splits (parts 7 and 8 are one connector); normal passages are seven connectors, two passes
+each. There is no normal passage under \cls{half\_closed\_shutter}.}
+\label{tab:conditions}
+\setlength{\tabcolsep}{4pt}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{lrrrrr}
+\toprule
+object & nominal & half-cl. & closed & speed & clutter \\
+\midrule
+part 1 & 4 & -- & -- & -- & -- \\
+part 2 & 4 & -- & 2 & -- & -- \\
+part 3 & 5 & 2 & -- & -- & 1 \\
+part 4 & 4 & -- & 2 & -- & -- \\
+part 5 & 2 & -- & -- & -- & -- \\
+parts 7+8 & 4 & -- & -- & 2 & -- \\
+\midrule
+NOK passages & 23 & 2 & 4 & 2 & 1 \\
+OK passages (7 conn.) & 9 & \textbf{0} & 2 & 1 & 2 \\
+\midrule
+frames & 3\,249 & 217 & 648 & 196 & 319 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\paragraph{Defects.} Seven annotated defect types fall into three classes
+(\cref{tab:defects}). A defect is a property of the part, so every view of a part carries
+the same fixed set of defect tracks, of which a given camera sees a subset: a defect on the
+far face is out of view. The three broken-slot types are one defect on three different
+contact slots, so we report per class, with the type as location metadata. Ink marks occur
+only on parts~7 and~8, which are always in the test set: \cls{ink\_mark} is a defect class
+that no training split contains.
+
+\begin{table}[t]
+\centering\small
+\caption{Defect taxonomy. Instances are polygons summed over all annotated frames.}
+\label{tab:defects}
+\begin{adjustbox}{max width=\columnwidth}
+\begin{tabular}{llrr}
+\toprule
+class & types (location) & parts & instances \\
+\midrule
+broken terminal slot & 2, 3, 4 (three slots) & 3, 4 & 2\,105 \\
+missing screw & 5 (central), 7 (corner) & 1, 2, 5 & 1\,385 \\
+ink mark & 6 (dots), 8 (stripe) & 7, 8 & 640 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\paragraph{Ground truth.} Every frame ships with an object mask, every defective frame with a
+binary and a typed per-pixel anomaly mask, and every view with its polygons in COCO format.
+Three properties of the ground truth shape the evaluation. (i)~\emph{A frame of a defective
+passage is not necessarily a defective frame}: of the 3\,182 frames of defective passages,
+741 show no defect, because at that instant it is out of that camera's view; frame labels therefore
+come from the masks and passage labels from the OK/NOK folder (\cref{sec:protocol}).
+(ii)~The object masks are semi-automatic (SAM~2 with manual correction), not exact; we treat
+them as an input to Phase~1 rather than as a target, and 14 frames have an empty mask because
+the part has not yet entered, or has left, the field of view. (iii)~Object masks follow the
+visible silhouette, so a defect on the outline pokes out of them and the empty socket of a
+missing screw can be cut out entirely; pixel metrics are computed over the object mask united
+with the anomaly mask. An audit before release found and repaired four mislabelled defect
+tracks, 26 untyped polygons, one type id that conflated the stripe with the dots, and wrong
+image-size metadata in 60 annotation files; a checker script re-asserts every repair.
+
+\paragraph{Release.} 9.6~GB of images and annotations under CC-BY-4.0, with the splits,
+evaluation harness and reference implementations under Apache-2.0. Data:
+\url{https://huggingface.co/datasets/ALeclerc/ConveyorAD}; code:
+\url{https://github.com/AlexLeclerc102/ConveyorAD}.
