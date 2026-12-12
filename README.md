@@ -232,6 +232,22 @@ next to each run (`predictions.jsonl` and the anomaly maps).
 }
 ```
 
+## Acknowledgements
+
+ConveyorAD was produced at the Laboratoire de Mathématiques de l'INSA Rouen Normandie (LMI,
+UR 3226) within the **POKAIOK IIoT** project (Work Package 1, Generative AI), an *i-Démo
+régionalisé* collaborative project (2025–2026), under agreement (*convention*) no. 00173908
+with the Région Normandie.
+
+The project is supported by France 2030, Bpifrance, the Banque des Territoires, the Région
+Normandie and the Région Hauts-de-France. Project partners: INSA Rouen Normandie, Buawei
+(POKAIOK) and Technovatis.
+
+![Région Normandie, France 2030, Bpifrance, Banque des Territoires, Région Hauts-de-France, INSA Rouen Normandie, LMI, POKAIOK by Buawei, Technovatis](assets/pokaiok_partners.png)
+
+The logos belong to their respective owners and are not covered by the licences of the code
+or of the dataset.
+
 ## License
 
 The code is under the Apache License 2.0 (`LICENSE`, `NOTICE`); the dataset is under
