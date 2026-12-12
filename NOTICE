@@ -1,0 +1,50 @@
+ConveyorAD
+Copyright 2025-2026 Alexandre Leclerc
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+The ConveyorAD dataset (images, masks, annotations), distributed separately, is
+licensed under Creative Commons Attribution 4.0 International (CC-BY-4.0).
+
+Third-party work
+----------------
+
+The reference methods in src/conveyorad/methods/ are reimplementations written for
+this repository, checked module by module against the authors' code
+(tests/test_methods_parity.py). No source file is copied from those projects, but
+their designs, constants and parameter layouts are followed closely, so they are
+credited here.
+
+* Dinomaly -- https://github.com/guojiajeremy/Dinomaly
+  Copyright 2025 Jia Guo. Licensed under the Apache License, Version 2.0.
+
+* EfficientAD (unofficial implementation) -- https://github.com/nelson1425/EfficientAD
+  Licensed under the Apache License, Version 2.0. The pretrained PDN teacher weights
+  (teacher_small.pth, teacher_medium.pth) are downloaded from that repository at use
+  time; they are not redistributed here.
+
+* SuperSimpleNet -- https://github.com/blaz-r/SuperSimpleNet
+  Copyright (c) 2024 Blaž Rolih. Licensed under the MIT License:
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+* PatchCore -- written from the paper (Roth et al., CVPR 2022), not from a
+  reference repository.
+
+Pretrained backbones (WideResNet-50-2 / ImageNet via torchvision, DINOv2 ViT-B/14
+via timm) are downloaded at use time under their own licences.
